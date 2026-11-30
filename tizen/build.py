@@ -170,6 +170,14 @@ page = re.sub(r"var ORDER = \[.*?\];", 'var ORDER = ' + json.dumps(ids) + ';', p
 page = re.sub(r"var HIDDEN = \[.*?\];", 'var HIDDEN = [];', page, count=1, flags=re.S)
 page = re.sub(r'var LOGOS = \{.*?\};\n', 'var LOGOS = ' + json.dumps(logos) + ';\n', page, count=1, flags=re.S)
 page = re.sub(r'var PLATES = \{.*?\};\n', 'var PLATES = ' + json.dumps(plates) + ';\n', page, count=1, flags=re.S)
+# no phone page on a Samsung: a Tizen web app can't listen on the network (TVC-14)
+sub('var PHONE = true;', 'var PHONE = false;')
+page, n = re.subn(r'<script id="qrlib">.*?</script>\n', '', page, count=1, flags=re.S)
+if not n:
+    raise SystemExit('webOS page changed: QR script block')
+sub(".concat(PHONE ? [{ label: 'Set up from your phone', icon: 'WIFI', to: pagePhone }] : [])", '')
+sub("    if (PHONE) sources.push(['phone', 'My Photos']);\n", '')
+sub("title: 'Set up from your phone', sub:", "title: 'Phone', sub:")  # pagePhone is unreachable with PHONE false
 sub('461', '10009')
 # Chromium M47 has no CSS variables: the screensaver clock drifts by an inline transform instead,
 # cleared when the screensaver ends.

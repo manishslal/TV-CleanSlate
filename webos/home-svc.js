@@ -5,6 +5,9 @@
 //   GET /target?id=<app>        what opens when the TV turns on ('' is Home)
 //   GET /bing                   Bing's last eight photos of the day (its list does not allow web pages), cached an hour
 //   GET /saver?min=<n>          Home's own screensaver delay in minutes (0 is Never); see guardSaver
+//   GET /phone/info, /phone/inbox, /phone/photos, /phone/photo/<id>; POST /phone/report
+//                               the phone page's side (phone-svc.js), which also listens on 8791 for phones
+//                               on the home network; /phone/info says {available: false} without it
 const http = require('http'), https = require('https'), cp = require('child_process'), fs = require('fs'), url = require('url');
 const TARGET = '/media/developer/cleanyourtv/boot-target';
 const cache = {};
@@ -105,19 +108,37 @@ function guardSaver() {
   c.on('error', () => {});
   c.on('close', () => { saverProc = null; setTimeout(guardSaver, 30000); });
 }
-// a subscription left behind by an earlier helper (its luna-send outlives it) would never answer
-try { cp.execSync('pkill -f "luna-send -i .*registerScreenSaverRequest"'); } catch (e) {}
-guardSaver();
-http.createServer((req, res) => {
-  const q = url.parse(req.url, true);
-  const send = o => { res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }); res.end(JSON.stringify(o)); };
-  if (q.pathname === '/vol') return volume(String(q.query.step || '0')).then(send);
-  if (q.pathname === '/net') return luna('luna://com.webos.service.connectionmanager/getStatus').then(send);
-  if (q.pathname === '/news') return news(String(q.query.u || '')).then(xml => send({ xml }));
-  if (q.pathname === '/icon') return icon(String(q.query.id || ''), res);
-  if (q.pathname === '/bing') return bing().then(send);
-  if (q.pathname === '/saver') { const n = parseInt(q.query.min, 10); if (n >= 0 && n !== saverMin) { saverMin = n; try { fs.writeFileSync(SAVER_FILE, String(n)); } catch (e) {} } return send({ returnValue: true, min: saverMin }); }
-  if (q.pathname === '/target') { fs.writeFileSync(TARGET, String(q.query.id || '').replace(/[^\w.-]/g, '')); return send({ returnValue: true }); }
-  res.writeHead(404);
-  res.end();
-}).listen(8766, '127.0.0.1');
+// The phone page (TVC-14) is a separate file, so a missing or broken one never stops the routes above.
+const DIR = '/media/developer/cleanyourtv';
+function loadPhone(requireFn) {
+  try { return requireFn(__dirname + '/phone-svc.js').createPhone({ dir: DIR, pagePath: DIR + '/app/phone.html' }); } catch (e) { return null; }
+}
+function makeHandler(phone) {
+  return (req, res) => {
+    if (phone && phone.handleLocal(req, res)) return;
+    const q = url.parse(req.url, true);
+    const send = o => { res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' }); res.end(JSON.stringify(o)); };
+    if (!phone && q.pathname === '/phone/info') return send({ available: false });
+    if (q.pathname === '/vol') return volume(String(q.query.step || '0')).then(send);
+    if (q.pathname === '/net') return luna('luna://com.webos.service.connectionmanager/getStatus').then(send);
+    if (q.pathname === '/news') return news(String(q.query.u || '')).then(xml => send({ xml }));
+    if (q.pathname === '/icon') return icon(String(q.query.id || ''), res);
+    if (q.pathname === '/bing') return bing().then(send);
+    if (q.pathname === '/saver') { const n = parseInt(q.query.min, 10); if (n >= 0 && n !== saverMin) { saverMin = n; try { fs.writeFileSync(SAVER_FILE, String(n)); } catch (e) {} } return send({ returnValue: true, min: saverMin }); }
+    if (q.pathname === '/target') { fs.writeFileSync(TARGET, String(q.query.id || '').replace(/[^\w.-]/g, '')); return send({ returnValue: true }); }
+    res.writeHead(404);
+    res.end();
+  };
+}
+module.exports = { loadPhone, makeHandler };
+
+// started by 12-home-svc; a test that requires this file starts nothing
+if (require.main === module) {
+  // a subscription left behind by an earlier helper (its luna-send outlives it) would never answer
+  try { cp.execSync('pkill -f "luna-send -i .*registerScreenSaverRequest"'); } catch (e) {}
+  guardSaver();
+  const phone = loadPhone(require);
+  // a busy 8791 costs the phone page, not the helper
+  if (phone) { try { phone.listen(8791).on('error', () => {}); } catch (e) {} }
+  http.createServer(makeHandler(phone)).listen(8766, '127.0.0.1');
+}
