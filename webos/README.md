@@ -22,6 +22,10 @@ Read this before rooting a TV for it. It records what was done on one LG; it isn
 | `build.py` | Builds `index.html` from the Android app's wallpaper list, icons and topics |
 | `bake_frost.py` | Bakes blurred frames, because webOS video can't be read or blurred by a page |
 | `home-svc.js`, `12-home-svc` | Local service for volume, network, news, Bing's photo list, power-on target, and holding LG's own screensaver off while Home's is on |
+| `phone-svc.js` | The phone page's side of the helper, loaded by `home-svc.js`: listens on port 8791 for phones on the home network |
+| `phone.src.html` | The phone page; `build.py` copies it to `phone.html` |
+| `vendor/qrcode.js` | QR code encoder (qrcode-generator 1.4.4, MIT), inlined into `index.html` by `build.py` |
+| `test/` | Tests for the helper and phone page: `node --test webos/test/*.test.js` |
 | `16-lg-us-ads` | Blocks LG's US ad and telemetry hosts |
 | `17-lg-slim` | Stops services this TV doesn't need |
 | `20-home-on-power` | Opens Home on reboot and wake |
@@ -36,3 +40,17 @@ python3 webos/build.py        # needs Pillow and your own logos in logos/dark/
 `build.py` also copies the interface sounds (`ui_*.wav`, made by `tools/make-sounds.py`) next to `index.html`; deploy them with it. `index.html`, `frost/`, `frost.json`, `logo/` and the sounds are generated and not committed. Deployment steps and how to undo them are in the device log.
 
 The daily pictures (Bing, NASA Earth Observatory, Wikimedia, Google Earth View) are fetched by the page. Bing's list does not allow web pages, so on LG the page asks `home-svc.js` (`/bing`); deploy the updated `home-svc.js` along with the page.
+
+## Phone page
+
+Personalize > **Set up from your phone** shows a QR code. A phone on the same home network opens it to pick the wallpaper source, send photos (**My Photos**), set the screensaver and search for a city. Changes reach Home in a few seconds while it is open, or the next time it opens.
+
+- `home-svc.js` loads `phone-svc.js` and listens on `0.0.0.0:8791` as well as `127.0.0.1:8766`. If `phone-svc.js` is missing or broken, the helper runs as before and the row says "Phone page unavailable".
+- Every phone address starts with a random 8-character token, kept in `/media/developer/cleanyourtv/phone-token` (mode 600). Anything else, and any address outside the private ranges, gets an empty 404. After 20 wrong tokens in a minute, an address is ignored for 10 minutes.
+- Photos are JPEGs in `/media/developer/cleanyourtv/phone-photos/` (mode 700): at most 50 photos, 300 MB, 8 MB each, and only while 1 GB stays free.
+- What the phone asked for waits in `/media/developer/cleanyourtv/phone-inbox.json` (mode 600) until Home applies it.
+- Deploy `phone-svc.js` next to `home-svc.js` and `phone.html` into `app/` with `index.html`, then restart the helper.
+- **New address (reset the token):** `rm /media/developer/cleanyourtv/phone-token`, then restart the helper; old QR codes stop working.
+- **Undo:** delete `phone-svc.js`, `phone-token`, `phone-photos/`, `phone-inbox.json` and `app/phone.html` from `/media/developer/cleanyourtv/`, then restart the helper. Port 8791 closes and the row says "Phone page unavailable"; put back the earlier `home-svc.js` and `index.html` to remove the row too.
+
+Restart the helper with `pkill -f "[h]ome-svc.js"; sh /var/lib/webosbrew/init.d/12-home-svc`.

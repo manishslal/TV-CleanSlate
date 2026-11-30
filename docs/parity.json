@@ -232,10 +232,10 @@
       "id": "phone-page",
       "name": "Phone page: scan a QR code to pick wallpaper, send photos, name the city",
       "android": "done",
-      "webos": "missing",
+      "webos": "partial",
       "tizen": "not-possible",
       "lite": "frozen",
-      "note": "A Tizen web app can't listen on the network. On webOS, home-svc could serve it."
+      "note": "A Tizen web app can't listen on the network. Phase 1: wallpaper source, photos, screensaver and city. Tile pictures, layout, videos and inputs are later stories."
     },
     {
       "id": "custom-tile-icons",
@@ -253,7 +253,7 @@
       "webos": "partial",
       "tizen": "partial",
       "lite": "frozen",
-      "note": "The web builds offer Aerial videos and Plex videos or photos."
+      "note": "The web builds offer Aerial videos and Plex videos or photos; the LG also has My Photos from the phone page."
     },
     {
       "id": "aerial-quality",

@@ -77,6 +77,7 @@ Used while redesigning the interface. Their files are not included.
 | [Media3 ExoPlayer](https://github.com/androidx/media) | Film playback | Apache-2.0 |
 | [NanoHTTPD](https://github.com/NanoHttpd/nanohttpd) | Phone setup page | BSD-3-Clause |
 | [ZXing](https://github.com/zxing/zxing) | QR codes | Apache-2.0 |
+| [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 1.4.4 by Kazuhiko Arase | QR code for the LG phone page (`webos/vendor/qrcode.js`, unchanged, licence header kept) | MIT |
 | [Open-Meteo](https://open-meteo.com) | Weather at runtime | CC BY 4.0 data |
 | [ipinfo.io](https://ipinfo.io) | Location lookup at runtime | ipinfo's terms |
 | Apple aerial films | Streamed from Apple at runtime, never stored here | Apple's terms |
