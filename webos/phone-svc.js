@@ -11,15 +11,29 @@
 //   POST /<token>/api/photo           a JPEG as the whole body (the phone shrinks and converts it first)
 //   POST /<token>/api/photo/delete    {"id"}
 //   GET  /<token>/api/photo/<id>      a stored photo
+//   GET  /<token>/api/tiles           the apps Home last reported, each with whether it has a picture of its own (TVC-16)
+//   GET  /<token>/api/tile/<app>      an app's own picture
+//   GET  /<token>/api/icon/<app>      the app's usual icon, for a listed app only
+//   POST /<token>/api/tile?id=<app>   a PNG, JPEG or WebP of at most 2 MB as the whole body (the phone crops it to 16:9)
+//   POST /<token>/api/tile/delete     {"id"}: back to the app's own logo
 //
-// Loopback routes on 127.0.0.1:8766, answered through handleLocal, for the Home page only:
+// Loopback routes on 127.0.0.1:8766, answered through handleLocal, for the Home page only. Each needs ?k=<Home key>:
+// a random key made at every start and written to home-key.js beside the phone page, in the Home app's own folder,
+// which only the Home app (a file:// page) can read. A request from an http(s) page, such as one open in the TV's
+// browser, is refused whatever key it sends, and no answer says "any page may read this" (TVC-16).
 //   GET  /phone/info                  {"token", "port"}, so Home can draw the QR code
 //   GET  /phone/inbox                 {"seq", "change", "at"}: the phone's changes, later ones over earlier ones,
 //                                     and for each field ("place" covers lat and lon) the seq it last changed at,
 //                                     so Home applies only what changed since it last looked
-//   POST /phone/report                Home's current choices, shown on the phone
+//   POST /phone/report                Home's current choices, shown on the phone, and its apps [{id, title}] (16 KB)
 //   GET  /phone/photos                {"photos": [id, ...]}, newest first, for the My Photos source
 //   GET  /phone/photo/<id>            a stored photo
+//   GET  /phone/tiles                 {"v", "ids"}: the apps with a picture of their own; /phone/inbox carries v as "tiles"
+//   GET  /phone/tile/<app>            an app's picture
+//
+// Tile pictures are <hash of the app id>.png|jpg|webp in tile-pictures/, listed in its index.json. An app id must be
+// one Home reported and is only ever looked up in that list or the index, never joined into a path.
+// Caps: 2 MB a picture, 100 pictures, 1 GB left free.
 //
 // Photos are <id>.jpg in phone-photos/, with ids the helper makes (16 hex). A request's id is only ever
 // looked up in that list, never joined into a path. Caps: 8 MB a photo, 50 photos, 300 MB, 1 GB left free.
@@ -33,6 +47,7 @@
 // Rules for this file: built-in modules only and nothing newer than home-svc.js uses (the TV's Node is
 // old); nothing from a request ever reaches a command, require or a file path.
 const http = require('http'), fs = require('fs'), crypto = require('crypto'), path = require('path'), cp = require('child_process');
+const querystring = require('querystring');
 
 const ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';   // Android's, so both Homes' addresses look alike
 const TOKEN_RE = /^[abcdefghjkmnpqrstuvwxyz23456789]{8}$/;
@@ -43,6 +58,10 @@ const MAX_JSON = 4096, HOME_OPEN = 15000, PORT = 8791;
 const LIMITS = { count: 50, bytes: 314572800 };
 const MAX_UPLOAD = 8388608, MIN_FREE = 1073741824;
 const ID_RE = /^[0-9a-f]{16}$/, PHOTO_RE = /^([0-9a-f]{16})\.jpg$/, PART_RE = /^\.part-/;
+const MAX_REPORT = 16384, TILE_MAX = 2097152, TILE_COUNT = 100, MAX_APPS = 300;
+const APP_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const TILE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
+const EXT_TYPES = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
 
 // Each check takes a value from a request and returns it clean, or undefined when it is no good.
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -193,6 +212,62 @@ function sameToken(a, b) {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
+// ---- TVC-16: the Home key and tile pictures ----
+
+// 32 hex characters, new at every start
+const makeKey = () => crypto.randomBytes(16).toString('hex');
+// A script the Home page loads from its own folder. 644: the Home app runs as another user, and a page in the
+// TV's browser can't read a file:// path anyway. Written whole or not at all, like the secrets.
+function writeKey(file, key) {
+  const tmp = file + '.tmp-' + crypto.randomBytes(4).toString('hex');
+  try {
+    fs.writeFileSync(tmp, "var HOME_KEY = '" + key + "';\n", { mode: 0o644 });
+    fs.chmodSync(tmp, 0o644);
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (x) {}
+  }
+}
+
+// Home's apps as it reported them: good ids only, titles cut to 60, the id where there is no title
+function cleanApps(list) {
+  if (!Array.isArray(list)) return null;
+  const out = [], seen = {};
+  list.slice(0, MAX_APPS).forEach(a => {
+    if (!a || typeof a !== 'object' || typeof a.id !== 'string' || !APP_RE.test(a.id) || own(seen, a.id)) return;
+    seen[a.id] = 1;
+    const title = typeof a.title === 'string' && a.title.trim() ? a.title.trim().slice(0, 60) : a.id;
+    out.push({ id: a.id, title });
+  });
+  return out;
+}
+
+// a picture's file name: a hash of the app id, so the id itself never reaches a path
+const tileFile = (id, ext) => crypto.createHash('sha256').update(id).digest('hex').slice(0, 32) + '.' + ext;
+
+// the first bytes say what the file is; it must be what its content type says
+function isPicture(buf, ext) {
+  if (ext === 'png') return buf.length > 8 && buf.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  if (ext === 'jpg') return buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  if (ext === 'webp') return buf.length > 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP';
+  return false;
+}
+
+// index.json: {"v": changes so far, "ids": {app id: ext}}; a damaged one, or an entry without its file, is dropped
+function loadTiles(dir) {
+  let o = null;
+  try { o = JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8')); } catch (e) {}
+  const v = o && typeof o.v === 'number' && o.v >= 0 && Math.floor(o.v) === o.v ? o.v : 0;
+  const ids = {};
+  if (o && o.ids && typeof o.ids === 'object' && !Array.isArray(o.ids)) {
+    Object.keys(o.ids).forEach(id => {
+      const ext = o.ids[id];
+      if (APP_RE.test(id) && own(EXT_TYPES, ext) && fs.existsSync(path.join(dir, tileFile(id, ext)))) ids[id] = ext;
+    });
+  }
+  return { v, ids };
+}
+
 const isJson = req => String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase() === 'application/json';
 
 function createPhone(opts) {
@@ -207,6 +282,16 @@ function createPhone(opts) {
   let report = null;
   const photoDir = path.join(dir, 'phone-photos');
   let busy = false;   // one upload written at a time
+  // TVC-16: a new Home key at every start, so a key read before a restart is no good after it
+  const key = makeKey();
+  writeKey(opts.keyFile || path.join(path.dirname(pagePath), 'home-key.js'), key);
+  const iconOf = opts.icon || null;
+  let apps = [];   // Home's apps, as it last reported them
+  const tileDir = path.join(dir, 'tile-pictures');
+  try { fs.mkdirSync(tileDir, 0o700); } catch (e) {}
+  try { fs.chmodSync(tileDir, 0o700); } catch (e) {}
+  try { fs.readdirSync(tileDir).forEach(f => { if (PART_RE.test(f) || /\.tmp-/.test(f)) try { fs.unlinkSync(path.join(tileDir, f)); } catch (e) {} }); } catch (e) {}
+  let tiles = loadTiles(tileDir), tileBusy = false;
 
   // the folder is root's alone; parts left by a power cut mid-upload are thrown away
   try { fs.mkdirSync(photoDir, 0o700); } catch (e) {}
@@ -409,10 +494,105 @@ function createPhone(opts) {
     }
   }
 
+  // ---- TVC-16: tile pictures ----
+  const listed = id => typeof id === 'string' && APP_RE.test(id) && apps.some(a => a.id === id);
+  function tileState() {
+    return {
+      apps: apps.map(a => ({ id: a.id, title: a.title, custom: own(tiles.ids, a.id) })),
+      v: tiles.v,
+      homeOpen: !!report && now() - report.at <= HOME_OPEN,
+      limits: { bytes: TILE_MAX, count: TILE_COUNT }
+    };
+  }
+  // the index is written after the picture, so a power cut leaves at worst a file the index doesn't list
+  function saveTiles(next) {
+    tiles = next;
+    try { writeSecret(path.join(tileDir, 'index.json'), JSON.stringify(tiles)); } catch (e) {}
+  }
+  function serveTile(res, id, headers) {
+    const ext = typeof id === 'string' && APP_RE.test(id) && own(tiles.ids, id) ? tiles.ids[id] : null;
+    if (!ext) { res.writeHead(404, Object.assign({ 'content-length': 0 }, headers)); return res.end(); }
+    fs.readFile(path.join(tileDir, tileFile(id, ext)), (e, buf) => {
+      if (e) { res.writeHead(404, Object.assign({ 'content-length': 0 }, headers)); return res.end(); }
+      res.writeHead(200, Object.assign({ 'content-type': EXT_TYPES[ext], 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' }, headers));
+      res.end(buf);
+    });
+  }
+  const idFrom = s => { try { return decodeURIComponent(s); } catch (e) { return ''; } };
+
+  // The whole body is read (2 MB at most), checked, written to a part file and renamed. Any refusal writes nothing.
+  function uploadTile(req, res, query) {
+    let settled = false;
+    const answer = (code, o) => {
+      if (settled) return;
+      settled = true;
+      res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', connection: code === 200 ? 'keep-alive' : 'close' });
+      res.end(JSON.stringify(o), () => { if (code !== 200) req.destroy(); });
+    };
+    const id = querystring.parse(query).id;
+    if (!listed(id)) return answer(400, { error: 'unknown app' });
+    const ext = TILE_TYPES[String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase()];
+    if (!ext) return answer(415, { error: 'send a PNG, JPEG or WebP' });
+    if (parseInt(req.headers['content-length'], 10) > TILE_MAX) return answer(413, { error: 'too big' });
+    if (!own(tiles.ids, id) && Object.keys(tiles.ids).length >= TILE_COUNT) return answer(507, { error: 'full', reason: 'count' });
+    if (tileBusy) return answer(409, { error: 'busy' });
+    tileBusy = true;
+    const chunks = [];
+    let size = 0, over = false;
+    const done = (code, o) => { tileBusy = false; answer(code, o); };
+    req.on('data', d => {
+      if (over) return;
+      size += d.length;
+      if (size > TILE_MAX) { over = true; return done(413, { error: 'too big' }); }
+      chunks.push(d);
+    });
+    req.on('aborted', () => { if (!over) { over = true; tileBusy = false; settled = true; } });
+    req.on('end', () => {
+      if (over) return;
+      const buf = Buffer.concat(chunks);
+      if (!isPicture(buf, ext)) return done(400, { error: 'not a picture' });
+      freeBytes(tileDir, (e, free) => {
+        if (e || !(free - buf.length >= MIN_FREE)) return done(507, { error: 'full', reason: 'disk' });
+        const part = path.join(tileDir, '.part-' + crypto.randomBytes(8).toString('hex')), final = path.join(tileDir, tileFile(id, ext));
+        fs.writeFile(part, buf, { flag: 'wx', mode: 0o600 }, e2 => {
+          if (e2) return fs.unlink(part, () => done(500, { error: 'write failed' }));
+          fs.rename(part, final, e3 => {
+            if (e3) return fs.unlink(part, () => done(500, { error: 'write failed' }));
+            try { fs.chmodSync(final, 0o600); } catch (x) {}
+            const old = tiles.ids[id], ids = Object.assign({}, tiles.ids);
+            if (old && old !== ext) try { fs.unlinkSync(path.join(tileDir, tileFile(id, old))); } catch (x) {}
+            ids[id] = ext;
+            saveTiles({ v: tiles.v + 1, ids });
+            done(200, { saved: true, v: tiles.v });
+          });
+        });
+      });
+    });
+  }
+
+  function deleteTile(req, res) {
+    if (!isJson(req)) return notJson(req, res);
+    readJson(req, res, MAX_JSON, b => {
+      const id = b.id;
+      if (typeof id !== 'string' || !APP_RE.test(id) || !own(tiles.ids, id)) return json(res, 404, { error: 'no picture' });
+      const ids = Object.assign({}, tiles.ids), ext = ids[id];
+      delete ids[id];
+      saveTiles({ v: tiles.v + 1, ids });
+      fs.unlink(path.join(tileDir, tileFile(id, ext)), () => json(res, 200, { removed: true, v: tiles.v }));
+    });
+  }
+
   // rest is the path after the token, starting with '/'
-  function route(req, res, rest) {
+  function route(req, res, rest, query) {
     const get = req.method === 'GET', post = req.method === 'POST';
     if (get && rest === '/') return page(res);
+    if (get && rest === '/api/tiles') return json(res, 200, tileState());
+    if (post && rest === '/api/tile') return uploadTile(req, res, query);
+    if (post && rest === '/api/tile/delete') return deleteTile(req, res);
+    const tm = get && /^\/api\/tile\/([^/]*)$/.exec(rest);
+    if (tm) return serveTile(res, idFrom(tm[1]));
+    const im = get && /^\/api\/icon\/([^/]*)$/.exec(rest);
+    if (im) { const id = idFrom(im[1]); return iconOf && listed(id) ? iconOf(id, res) : nothing(res); }
     if (post && rest === '/api/photo') return upload(req, res);
     if (post && rest === '/api/photo/delete') return deletePhoto(req, res);
     const pm = get && /^\/api\/photo\/([^/]*)$/.exec(rest);
@@ -435,29 +615,47 @@ function createPhone(opts) {
       res.writeHead(301, { location: '/' + token + '/', 'content-length': 0 });
       return res.end();
     }
-    route(req, res, m[2]);
+    route(req, res, m[2], q < 0 ? '' : u.slice(q + 1));
   }
 
   // the loopback routes the Home page uses; false when the path isn't one of them
+  const LOCAL = /^\/phone\/(?:info|inbox|photos|report|tiles|photo\/[^/]*|tile\/[^/]*)$/;
   function handleLocal(req, res) {
     const u = String(req.url || ''), q = u.indexOf('?'), p = q < 0 ? u : u.slice(0, q);
-    const send = (code, o) => {
-      res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store' });
-      res.end(JSON.stringify(o));
-    };
-    if (req.method === 'GET' && p === '/phone/info') { send(200, { token, port: PORT }); return true; }
-    if (req.method === 'GET' && p === '/phone/inbox') { send(200, inbox); return true; }
-    if (req.method === 'GET' && p === '/phone/photos') { send(200, { photos: photos().map(x => x.id) }); return true; }
-    const pm = req.method === 'GET' && /^\/phone\/photo\/([^/]*)$/.exec(p);
-    if (pm) {
-      const file = findPhoto(pm[1]);
-      if (file) servePhoto(res, file, { 'access-control-allow-origin': '*' });
-      else { res.writeHead(404, { 'access-control-allow-origin': '*' }); res.end(); }
+    if (!LOCAL.test(p)) return false;
+    // TVC-16: an http(s) page (the TV's browser) is turned away whatever it sends; the Home app is a file:// page,
+    // which browsers send as "null", and an <img> sends no Origin at all. Then the key from home-key.js.
+    const origin = req.headers.origin;
+    const fromHome = origin === undefined || origin === 'null' || /^file:/i.test(origin);
+    const k = querystring.parse(q < 0 ? '' : u.slice(q + 1)).k;
+    if (!fromHome || !sameToken(k, key)) {
+      res.writeHead(403, { 'content-length': 0, 'cache-control': 'no-store', connection: 'close' });
+      res.end();
       return true;
     }
+    const allow = origin === undefined ? {} : { 'access-control-allow-origin': origin, vary: 'Origin' };
+    const send = (code, o) => {
+      res.writeHead(code, Object.assign({ 'content-type': 'application/json', 'cache-control': 'no-store' }, allow));
+      res.end(JSON.stringify(o));
+    };
+    const get = req.method === 'GET';
+    if (get && p === '/phone/info') { send(200, { token, port: PORT }); return true; }
+    if (get && p === '/phone/inbox') { send(200, Object.assign({}, inbox, { tiles: tiles.v })); return true; }
+    if (get && p === '/phone/photos') { send(200, { photos: photos().map(x => x.id) }); return true; }
+    if (get && p === '/phone/tiles') { send(200, { v: tiles.v, ids: Object.keys(tiles.ids) }); return true; }
+    const pm = get && /^\/phone\/photo\/([^/]*)$/.exec(p);
+    if (pm) {
+      const file = findPhoto(pm[1]);
+      if (file) servePhoto(res, file, allow);
+      else { res.writeHead(404, allow); res.end(); }
+      return true;
+    }
+    const tm = get && /^\/phone\/tile\/([^/]*)$/.exec(p);
+    if (tm) { serveTile(res, idFrom(tm[1]), allow); return true; }
     if (req.method === 'POST' && p === '/phone/report') {
-      // Home posts text/plain so the browser sends it without asking first (the helper has no OPTIONS)
-      readJson(req, res, MAX_JSON, b => {
+      // Home posts text/plain so the browser sends it without asking first (the helper has no OPTIONS);
+      // 16 KB here alone, for the list of apps
+      readJson(req, res, MAX_REPORT, b => {
         const seq = typeof b.seq === 'number' && b.seq >= 0 && Math.floor(b.seq) === b.seq ? b.seq : 0;
         report = {
           source: okSource(b.source) === undefined ? null : b.source,
@@ -467,11 +665,15 @@ function createPhone(opts) {
           seq,
           at: now()
         };
+        const a = cleanApps(b.apps);
+        if (a) apps = a;
         send(200, { returnValue: true });
       });
       return true;
     }
-    return false;
+    res.writeHead(404, allow);
+    res.end();
+    return true;
   }
 
   function listen(port) {
@@ -481,7 +683,7 @@ function createPhone(opts) {
     return srv;
   }
 
-  return { token, handlePhone, handleLocal, listen };
+  return { token, key, handlePhone, handleLocal, listen };
 }
 
 module.exports = { createPhone, isPrivate, parseDf };

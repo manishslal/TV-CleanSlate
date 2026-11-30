@@ -93,6 +93,22 @@
     -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
   }
   .ph button::before { content: ""; position: absolute; inset: -6px; }   /* a 44px target round the small chip */
+  /* Tile pictures (TVC-16): one row an app, its tile as it shows now, and what to do with it */
+  .app { cursor: default; flex-wrap: wrap; }
+  .app:active { background: none; }
+  .app .thumb {
+    position: relative; flex-shrink: 0; width: 96px; aspect-ratio: 16 / 9; border-radius: 9px; overflow: hidden; background: var(--fill);
+    display: flex; align-items: center; justify-content: center; color: var(--secondary); font-weight: 600;
+  }
+  .app .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .app .thumb img.own { object-fit: cover; }
+  .app .thumb img.logo { object-fit: contain; padding: 10px 22px; }
+  .app .sub { display: block; color: var(--secondary); font-size: 13px; }
+  .app .acts { display: flex; gap: 16px; margin-left: auto; }
+  .app .link { position: relative; display: inline-flex; align-items: center; }
+  .app .link input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  .app .link:has(input:focus-visible) { outline: 2px solid var(--tint); outline-offset: 2px; border-radius: 6px; }
+  .app .link.danger { color: var(--danger); }
   .empty { color: var(--secondary); font-size: 15px; padding: 4px 4px 0; margin: 0; }
 
   /* The one line that says where things stand: saved, waiting for Home, or a problem. */
@@ -146,6 +162,13 @@
     <p class="foot" id="count"></p>
     <p class="empty" id="nophotos" hidden>No photos yet</p>
     <div class="grid" id="photos"></div>
+  </section>
+
+  <section aria-labelledby="h-tiles">
+    <h2 id="h-tiles">Tile Pictures</h2>
+    <p class="foot" style="margin:0 16px 10px">Give an app's tile on the TV a picture of your own. It's cropped to the tile's shape.</p>
+    <p class="empty" id="noapps" hidden>Open Home on the TV to see its apps here.</p>
+    <div class="list" id="tiles"></div>
   </section>
 </main>
 <script>
@@ -331,10 +354,108 @@ $('pick').onchange = function () {
   });
 };
 
+// ---- tile pictures (TVC-16) ----
+var tileList = null, tileBusy = false;
+function loadTiles() {
+  return call('api/tiles').then(function (t) { tileList = t; drawTiles(); }, function () {});
+}
+// Rows are kept by app id, so the four-second refresh never moves the focus; a row's picture changes with the version.
+function drawTiles() {
+  var apps = (tileList && tileList.apps) || [], box = $('tiles'), have = {}, keep = {};
+  $('noapps').hidden = apps.length > 0;
+  box.hidden = !apps.length;
+  Array.prototype.forEach.call(box.children, function (el) { have[el.dataset.id] = el; });
+  apps.forEach(function (a) {
+    var el = have[a.id], look = (a.custom ? 'own:' + tileList.v : 'logo');
+    keep[a.id] = 1;
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'item app';
+      el.dataset.id = a.id;
+      el.innerHTML = '<span class="thumb" aria-hidden="true"></span><span class="txt"><span class="name"></span><span class="sub"></span></span>' +
+        '<span class="acts"><label class="link">Choose<input type="file" accept="image/png,image/jpeg,image/webp"></label>' +
+        '<button type="button" class="link danger">Remove</button></span>';
+      el.querySelector('.name').textContent = a.title;
+      el.querySelector('input').setAttribute('aria-label', 'Choose a picture for ' + a.title);
+      el.querySelector('button').setAttribute('aria-label', 'Remove the picture for ' + a.title);
+      el.querySelector('input').onchange = function () { var f = this.files && this.files[0]; this.value = ''; if (f) setTile(a.id, a.title, f); };
+      el.querySelector('button').onclick = function () { clearTile(a.id, a.title); };
+    }
+    if (el.dataset.look !== look) {
+      var th = el.querySelector('.thumb'), img = new Image(), id = encodeURIComponent(a.id);
+      el.dataset.look = look;
+      th.textContent = (a.title || '?').charAt(0);
+      img.alt = '';
+      img.className = a.custom ? 'own' : 'logo';
+      img.onerror = function () { if (img.parentNode) img.parentNode.removeChild(img); };   // the letter stays
+      img.src = a.custom ? 'api/tile/' + id + '?v=' + tileList.v : 'api/icon/' + id;
+      th.appendChild(img);
+      el.querySelector('.sub').textContent = a.custom ? 'Your picture' : 'Usual logo';
+      el.querySelector('button').hidden = !a.custom;
+    }
+    box.appendChild(el);   // in the order the TV shows them
+  });
+  Object.keys(have).forEach(function (id) { if (!keep[id]) box.removeChild(have[id]); });
+}
+
+// Crop to the tile's 16:9 from the middle, at 640 x 360 (the tile is 252 x 142 on a 1080 screen, so sharp on 4K too).
+// PNG keeps a logo's see-through parts; a photo goes as JPEG. The TV takes 2 MB at most.
+var TILE_W = 640, TILE_H = 360, TILE_MAX = 2097152;
+function crop(file) {
+  return new Promise(function (resolve, reject) {
+    var url = URL.createObjectURL(file), img = new Image();
+    img.onload = function () {
+      var w = img.naturalWidth, h = img.naturalHeight, k = Math.max(TILE_W / w, TILE_H / h), c = document.createElement('canvas');
+      c.width = TILE_W; c.height = TILE_H;
+      c.getContext('2d').drawImage(img, (TILE_W - w * k) / 2, (TILE_H - h * k) / 2, w * k, h * k);
+      URL.revokeObjectURL(url);
+      var type = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+      c.toBlob(function (b) {
+        if (!b) return reject(new Error('encode'));
+        if (b.size <= TILE_MAX) return resolve(b);
+        c.toBlob(function (j) { j && j.size <= TILE_MAX ? resolve(j) : reject(new Error('big')); }, 'image/jpeg', 0.9);
+      }, type, 0.9);
+    };
+    img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('decode')); };
+    img.src = url;
+  });
+}
+var TILE_ERR = {
+  400: 'The TV turned that picture down. Try a PNG or JPEG.', 413: 'That picture is too large. 2 MB is the most.',
+  415: 'Use a PNG, JPEG or WebP picture.', 507: 'The TV is full. Remove some tile pictures first.'
+};
+function tileSaid(e) {
+  if (e.message === 'decode' || e.message === 'encode') return 'That file isn’t a picture this phone can read.';
+  if (e.message === 'big') return 'That picture is too large. 2 MB is the most.';
+  if (e.status === 400 && e.body && e.body.error === 'unknown app') return 'That app isn’t on the TV’s Home any more.';
+  if (e.status === 507 && e.body && e.body.reason === 'disk') return 'Not enough space on the TV.';
+  return TILE_ERR[e.status] || 'Can’t reach the TV. Try again.';
+}
+function tileLater(t, done) {
+  say(t && t.homeOpen === false ? done + ' It will show when Home is open on the TV.' : done);
+}
+function setTile(id, title, file) {
+  if (tileBusy) return;
+  tileBusy = true;
+  say('Sending the picture for ' + title + '…');
+  crop(file).then(function (b) { return call('api/tile?id=' + encodeURIComponent(id), b, b.type); })
+    .then(function () { return loadTiles(); })
+    .then(function () { tileLater(tileList, 'Picture saved for ' + title + '.'); }, function (e) { say(tileSaid(e), true); loadTiles(); })
+    .then(function () { tileBusy = false; });
+}
+function clearTile(id, title) {
+  if (tileBusy || !confirm('Remove the picture for ' + title + '? Its usual logo comes back.')) return;
+  tileBusy = true;
+  call('api/tile/delete', { id: id }).then(function () { return loadTiles(); })
+    .then(function () { tileLater(tileList, 'The usual logo is back for ' + title + '.'); }, function () { say('Couldn’t remove that picture. Try again.', true); loadTiles(); })
+    .then(function () { tileBusy = false; });
+}
+
 load();
+loadTiles();
 // Keep up with the TV: whether Home has taken the change, and changes made with the remote.
-setInterval(function () { if (!document.hidden) load(); }, 4000);
-document.addEventListener('visibilitychange', function () { if (!document.hidden) load(); });
+setInterval(function () { if (!document.hidden) { load(); loadTiles(); } }, 4000);
+document.addEventListener('visibilitychange', function () { if (!document.hidden) { load(); loadTiles(); } });
 </script>
 </body>
 </html>

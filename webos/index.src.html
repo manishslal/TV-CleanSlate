@@ -161,6 +161,7 @@ body.glasstiles .plate b, body.light.glasstiles .plate b { color: var(--ink); }
 body.light.glasstiles .plate.input img { filter: brightness(3); }
 .plate.mark img, .plate.mark canvas { position: static; }
 .plate.plainicon img { position: static; height: 66%; }
+.plate.pic img { left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; filter: none !important; } /* a tile picture from the phone page (TVC-16), shown as it is */
 .plate.input img { position: static; height: 52%; margin-right: calc(14 * var(--u)); filter: brightness(3); }
 body.light .plate.input img { filter: none; }
 .plate b { font-family: Board, sans-serif; font-weight: normal; font-size: calc(40 * var(--u)); letter-spacing: .03em; color: var(--ink); }
@@ -903,15 +904,71 @@ function tellSaver() { svc('/saver?min=' + S.saverMin).catch(function () {}); }
 
 /* ---- the phone page (TVC-14): phone-svc.js keeps what a phone asked for in an inbox; Home applies it and reports back ---- */
 var phoneOff = false, phoneTimer = 0, phonePhotos = [], phonePhotosAt = 0;
+/* TVC-16: every /phone/* route on the helper's local port needs the Home key, which the helper writes to home-key.js
+   beside this page at each start; only a page in this folder can read it. A 403 means the helper restarted, so the
+   key is read again once. */
+var homeKey = '';
+function loadKey(then) {
+  var s = document.createElement('script');
+  s.src = 'home-key.js?t=' + Date.now();
+  s.onload = s.onerror = function () {
+    var was = homeKey;
+    homeKey = typeof HOME_KEY === 'string' ? HOME_KEY : '';
+    if (s.parentNode) s.parentNode.removeChild(s);
+    if (was && homeKey !== was) { tilesSeen = -1; phonePhotosAt = 0; } /* addresses made with the old key: make them again */
+    then();
+  };
+  document.head.appendChild(s);
+}
+function keyed(path) { return SVC + path + (path.indexOf('?') < 0 ? '?' : '&') + 'k=' + encodeURIComponent(homeKey); }
+function phoneFetch(path, init, again) {
+  function retry() { return new Promise(function (ok) { loadKey(ok); }).then(function () { return phoneFetch(path, init, true); }); }
+  if (!homeKey && !again) return retry();
+  return fetch(keyed(path), init).then(function (r) {
+    if (r.status === 403 && !again) return retry();
+    if (!r.ok) throw new Error('phone ' + r.status);
+    return r.json();
+  });
+}
+/* the helper takes a report of 16 KB at most; past that, the last apps are left off rather than the whole report */
+function fitReport(body) {
+  while (body.apps && body.apps.length && unescape(encodeURIComponent(JSON.stringify(body))).length > 16000) body.apps.pop();
+  return body;
+}
+/* the apps Home shows, for the phone page's Tile pictures list */
+function phoneApps() {
+  return allApps.filter(function (a) { return S.hidden.indexOf(a.id) < 0; }).map(function (a) { return { id: a.id, title: a.title }; });
+}
 /* what Home shows now, so the phone page can tick it; every poll sends it, which is how the phone knows Home is open.
    A plain-text body keeps it a simple request (no preflight) */
 function phoneReport() {
   if (!PHONE || phoneOff) return;
-  fetch(SVC + '/phone/report', { method: 'POST', body: JSON.stringify({ source: S.source, place: S.place, saverMin: S.saverMin, saverClock: S.saverClock, seq: read('home-phone-seq', 0) }) }).catch(function () {});
+  var body = { source: S.source, place: S.place, saverMin: S.saverMin, saverClock: S.saverClock, seq: read('home-phone-seq', 0) };
+  if (allApps.length) body.apps = phoneApps();
+  phoneFetch('/phone/report', { method: 'POST', body: JSON.stringify(fitReport(body)) }).catch(function () {});
 }
 function phonePull(then) {
   phonePhotosAt = Date.now();
-  svc('/phone/photos').then(function (j) { phonePhotos = (j.photos || []).map(function (id) { return SVC + '/phone/photo/' + id; }); }, function () {}).then(function () { if (then) then(); });
+  phoneFetch('/phone/photos').then(function (j) { phonePhotos = (j.photos || []).map(function (id) { return keyed('/phone/photo/' + id); }); }, function () {}).then(function () { if (then) then(); });
+}
+/* tile pictures (TVC-16): the inbox carries their version; when it moves, the list is read again and the tiles it
+   touches are drawn again */
+var tilePics = {}, tilesSeen = -1;
+function phoneTiles(v) {
+  phoneFetch('/phone/tiles').then(function (j) {
+    var was = tilePics, now = {};
+    (j.ids || []).forEach(function (id) { now[id] = keyed('/phone/tile/' + encodeURIComponent(id)) + '&v=' + j.v; });
+    tilesSeen = v;
+    tilePics = now;
+    if (moving) return; /* the next build draws them */
+    var redo = Object.keys(was).concat(Object.keys(now)); /* a replaced picture keeps its app id, so all of them */
+    tiles.forEach(function (t) {
+      if (t.folder || !t.icon || redo.indexOf(t.id) < 0 || !t.el || !t.el.parentNode) return;
+      var old = t.el;
+      old.parentNode.replaceChild(tile(t), old);
+    });
+    paint();
+  }, function () {});
 }
 /* the inbox holds every field the phone has ever set, with the seq each last changed at ("place" covers lat and lon):
    only fields changed since Home last looked (had) are applied, so a later change made with the remote stays. An inbox
@@ -936,11 +993,12 @@ function applyPhone(c) {
 function phonePoll() {
   clearTimeout(phoneTimer);
   if (!PHONE || phoneOff || document.hidden) return;
-  svc('/phone/inbox').then(function (j) {
+  phoneFetch('/phone/inbox').then(function (j) {
     var seq = typeof j.seq === 'number' ? j.seq : 0, had = read('home-phone-seq', 0);
     if (seq > had && j.change) { write('home-phone-seq', seq); applyPhone(phoneFields(j.change, j.at, had)); }
     else { if (seq < had) write('home-phone-seq', seq); phoneReport(); } /* a reset inbox starts counting again */
     if (S.source === 'phone' && Date.now() - phonePhotosAt > 60000) phonePull();
+    if (typeof j.tiles === 'number' && j.tiles !== tilesSeen) phoneTiles(j.tiles);
     phoneTimer = setTimeout(phonePoll, 3000);
   }, function () { phoneOff = true; });
 }
@@ -966,7 +1024,7 @@ function pagePhone() {
     return [{ label: msg || 'Loading\u2026', note: true }];
   } };
   function done() { if (stack[stack.length - 1] === page) drawPage(true); }
-  svc('/phone/info').then(function (info) {
+  phoneFetch('/phone/info').then(function (info) {
     if (!info || !info.token) { msg = 'Phone page unavailable'; return done(); }
     return svc('/net').then(function (n) {
       var w = n.wired && n.wired.state === 'connected' && n.wired.ipAddress ? n.wired : n.wifi && n.wifi.state === 'connected' && n.wifi.ipAddress ? n.wifi : null;
@@ -1073,6 +1131,16 @@ function tile(t) {
     m.className = 'minis';
     t.items.slice(0, 4).forEach(function (a) { var i = document.createElement('img'); i.src = a.icon || ''; m.appendChild(i); });
     p.appendChild(m);
+  } else if (t.icon && tilePics[t.id]) {
+    /* the app's own picture from the phone page; if it won't load, the usual logo */
+    var pic = document.createElement('img');
+    p.className += ' pic';
+    pic.onerror = function () {
+      delete tilePics[t.id];
+      if (el.parentNode) { el.parentNode.replaceChild(tile(t), el); paint(); }
+    };
+    pic.src = tilePics[t.id];
+    p.appendChild(pic);
   } else if (t.logo) {
     var mark = document.createElement('img');
     mark.onerror = function () { mark.onerror = null; mark.src = 'input-hdmigeneric.png'; };
@@ -1267,7 +1335,7 @@ function open(t) {
 /* ---- moving tiles: the tile is lifted out and put back in, the others close up ---- */
 function setMoving(on) {
   moving = on;
-  if (!on) { S.order = tiles.map(function (t) { return t.id; }); save(); }
+  if (!on) { S.order = tiles.map(function (t) { return t.id; }); save(); tilesSeen = -1; } /* tile pictures that changed meanwhile */
   $('hint').textContent = on ? 'Arrows to move, OK to place' : 'Down for all apps';
   paint();
 }
