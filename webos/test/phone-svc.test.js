@@ -245,7 +245,7 @@ test('handleLocal leaves other paths alone', async () => {
 
 test('empty inbox is seq 0', async () => {
   const t = await start({ token: 'testtkn2' });
-  try { assert.deepStrictEqual(await inbox(t), { seq: 0, change: {} }); } finally { t.close(); }
+  try { assert.deepStrictEqual(await inbox(t), { seq: 0, change: {}, at: {} }); } finally { t.close(); }
 });
 
 test('known source lands in the inbox', async () => {
@@ -268,7 +268,7 @@ test('unknown source is refused and inbox unchanged', async () => {
       assert.strictEqual(r.status, 400, JSON.stringify(body));
       assert.deepStrictEqual(r.json, { error: 'unknown source' });
     }
-    assert.deepStrictEqual(await inbox(t), { seq: 0, change: {} });
+    assert.deepStrictEqual(await inbox(t), { seq: 0, change: {}, at: {} });
   } finally { t.close(); }
 });
 
@@ -326,7 +326,7 @@ test('screensaver values outside 0/2/5/10/20 refused', async () => {
     assert.strictEqual((await postJson(t.port, T + '/api/screensaver', { saverClock: false })).status, 200);
     assert.deepStrictEqual((await inbox(t)).change, { saverMin: 20, saverClock: false });
     assert.strictEqual((await postJson(t.port, T + '/api/screensaver', { saverMin: 0, saverClock: true })).status, 200);
-    assert.deepStrictEqual(await inbox(t), { seq: 7, change: { saverMin: 0, saverClock: true } });
+    assert.deepStrictEqual(await inbox(t), { seq: 7, change: { saverMin: 0, saverClock: true }, at: { saverMin: 7, saverClock: 7 } });
   } finally { t.close(); }
 });
 
@@ -336,7 +336,7 @@ test('later changes overwrite earlier fields', async () => {
     await postJson(t.port, T + '/api/source', { source: 'bing' });
     await postJson(t.port, T + '/api/city', { name: 'Paris', lat: 48.85, lon: 2.35 });
     await postJson(t.port, T + '/api/source', { source: 'nasa' });
-    assert.deepStrictEqual(await inbox(t), { seq: 3, change: { source: 'nasa', place: 'Paris', lat: 48.85, lon: 2.35 } });
+    assert.deepStrictEqual(await inbox(t), { seq: 3, change: { source: 'nasa', place: 'Paris', lat: 48.85, lon: 2.35 }, at: { source: 3, place: 2 } });
   } finally { t.close(); }
 });
 
@@ -427,7 +427,7 @@ test('inbox survives a restart', async () => {
     const file = path.join(t.dir, 'phone-inbox.json');
     assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
     const again = await start({ dir: t.dir });
-    try { assert.deepStrictEqual(await inbox(again), { seq: 2, change: { source: 'wiki', saverMin: 10 } }); } finally { again.close(); }
+    try { assert.deepStrictEqual(await inbox(again), { seq: 2, change: { source: 'wiki', saverMin: 10 }, at: { source: 1, saverMin: 2 } }); } finally { again.close(); }
   } finally { t.close(); }
 });
 
@@ -731,4 +731,93 @@ test('with the phone module, its loopback routes answer before the old ones', as
     assert.deepStrictEqual((await get(port, '/phone/info')).json, { token: 'testtkn2', port: 8791 });
     assert.strictEqual((await get(port, '/nope')).status, 404);
   } finally { srv.close(); t.close(); }
+});
+
+// ---- QA bounce 1 (PR #15): each change carries its own seq, so Home applies only what is new ----
+
+test('each field records the seq it last changed at', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    await postJson(t.port, T + '/api/source', { source: 'bing' });
+    await postJson(t.port, T + '/api/screensaver', { saverMin: 0 });
+    await postJson(t.port, T + '/api/screensaver', { saverClock: false });
+    const b = await inbox(t);
+    assert.strictEqual(b.seq, 3);
+    assert.deepStrictEqual(b.at, { source: 1, saverMin: 2, saverClock: 3 }, 'turning only the clock off leaves source and delay at their old seq');
+  } finally { t.close(); }
+});
+
+test('an inbox file from before per-field seqs counts every field at the file seq', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phone-svc-'));
+  fs.writeFileSync(path.join(dir, 'phone-inbox.json'), JSON.stringify({ seq: 4, change: { source: 'nasa', place: 'Paris', lat: 48.85, lon: 2.35 } }));
+  const t = await start({ dir, token: 'testtkn2' });
+  try { assert.deepStrictEqual((await inbox(t)).at, { source: 4, place: 4 }); } finally { t.close(); }
+});
+
+test('bad per-field seqs in the inbox file are replaced by the file seq', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phone-svc-'));
+  fs.writeFileSync(path.join(dir, 'phone-inbox.json'), JSON.stringify({ seq: 5, change: { source: 'nasa', saverMin: 2, saverClock: true }, at: { source: 'x', saverMin: 9, saverClock: 3, evil: 1 } }));
+  const t = await start({ dir, token: 'testtkn2' });
+  try { assert.deepStrictEqual((await inbox(t)).at, { source: 5, saverMin: 5, saverClock: 3 }); } finally { t.close(); }
+});
+
+// a request straight to the handler, for paths Node's own parser would turn away first
+function direct(phone, url) {
+  let status;
+  const res = { writeHead(s) { status = s; return res; }, setHeader() {}, end() {} };
+  phone.handlePhone({ method: 'GET', url, headers: {}, socket: { remoteAddress: '127.0.0.1' } }, res);
+  return status;
+}
+
+test('a token with non-ASCII characters is 404, not a crash', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    for (const p of ['/\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9/', '/testtkn\u00e9/', '/\u{1F600}\u{1F600}\u{1F600}\u{1F600}/']) {
+      assert.strictEqual(direct(t.phone, p), 404, JSON.stringify(p));
+    }
+    assert.strictEqual((await get(t.port, T + '/')).status, 200, 'the right token still works');
+  } finally { t.close(); }
+});
+
+test('changes and deletes need a JSON body type, so another page cannot send them without asking first', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    const id = (await upload(t, jpeg())).json.id;
+    const plain = (p, o) => request(t.port, 'POST', T + p, JSON.stringify(o), { 'content-type': 'text/plain' });
+    const form = (p, o) => request(t.port, 'POST', T + p, JSON.stringify(o), { 'content-type': 'application/x-www-form-urlencoded' });
+    const none = (p, o) => request(t.port, 'POST', T + p, JSON.stringify(o), {});
+    for (const send of [plain, form, none]) {
+      assert.strictEqual((await send('/api/source', { source: 'bing' })).status, 415);
+      assert.strictEqual((await send('/api/city', { name: 'Paris', lat: 48.85, lon: 2.35 })).status, 415);
+      assert.strictEqual((await send('/api/screensaver', { saverMin: 2 })).status, 415);
+      assert.strictEqual((await send('/api/photo/delete', { id })).status, 415);
+    }
+    assert.deepStrictEqual(await inbox(t), { seq: 0, change: {}, at: {} });
+    assert.deepStrictEqual(files(t), [id + '.jpg']);
+    const body = JSON.stringify({ source: 'bing' });
+    const ok = await request(t.port, 'POST', T + '/api/source', body, { 'content-type': 'Application/JSON; charset=utf-8' });
+    assert.strictEqual(ok.status, 200, 'JSON with a charset is fine');
+  } finally { t.close(); }
+});
+
+test('the phone port answers no CORS preflight', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    const r = await request(t.port, 'OPTIONS', T + '/api/source', undefined, { origin: 'http://example.test', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' });
+    assert.strictEqual(r.status, 404);
+    assert.strictEqual(r.headers['access-control-allow-origin'], undefined);
+  } finally { t.close(); }
+});
+
+test('a refused upload never leaves a part file, even when refused before the file has opened', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(100)]);
+    for (let i = 0; i < 60; i++) {
+      assert.strictEqual((await upload(t, i % 2 ? png : Buffer.from([0xff, 0xd8]))).status, 400);
+    }
+    await wait(100);
+    assert.deepStrictEqual(files(t), []);
+    assert.strictEqual((await upload(t, jpeg())).status, 200, 'the slot is free again');
+  } finally { t.close(); }
 });

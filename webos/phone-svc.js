@@ -14,13 +14,18 @@
 //
 // Loopback routes on 127.0.0.1:8766, answered through handleLocal, for the Home page only:
 //   GET  /phone/info                  {"token", "port"}, so Home can draw the QR code
-//   GET  /phone/inbox                 {"seq", "change"}: the phone's changes, later ones over earlier ones
+//   GET  /phone/inbox                 {"seq", "change", "at"}: the phone's changes, later ones over earlier ones,
+//                                     and for each field ("place" covers lat and lon) the seq it last changed at,
+//                                     so Home applies only what changed since it last looked
 //   POST /phone/report                Home's current choices, shown on the phone
 //   GET  /phone/photos                {"photos": [id, ...]}, newest first, for the My Photos source
 //   GET  /phone/photo/<id>            a stored photo
 //
 // Photos are <id>.jpg in phone-photos/, with ids the helper makes (16 hex). A request's id is only ever
 // looked up in that list, never joined into a path. Caps: 8 MB a photo, 50 photos, 300 MB, 1 GB left free.
+//
+// The phone's POST routes take only an application/json (or image/jpeg) body, so a page in another origin, such as
+// one open in the TV's own browser, can't send them without a CORS preflight, which this port never answers.
 //
 // The Home page owns its settings (localStorage); this only relays. A change goes into the inbox, Home
 // polls it, applies it as if made with the remote and reports back.
@@ -157,18 +162,38 @@ function dfFree(dir, cb) {
 }
 
 // a damaged or missing file is an empty inbox; only fields that pass today's checks are kept
+// the inbox's per-field names: the city's place, lat and lon change together, as "place"
+const FIELDS = { source: 'source', place: 'place', lat: 'place', lon: 'place', saverMin: 'saverMin', saverClock: 'saverClock' };
+
+// for each field in a clean change, the seq it last changed at: from the file when it is a whole number from 1 to seq,
+// else seq itself (a file written before per-field seqs, or a damaged one), so Home applies it at most once more
+function cleanAt(change, at, seq) {
+  const out = {};
+  Object.keys(change).forEach(k => {
+    const f = FIELDS[k], v = at && typeof at === 'object' && own(at, f) ? at[f] : undefined;
+    out[f] = typeof v === 'number' && v >= 1 && v <= seq && Math.floor(v) === v ? v : seq;
+  });
+  return out;
+}
+
 function loadInbox(file) {
   let o = null;
   try { o = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
   const ok = o && typeof o === 'object' && typeof o.seq === 'number' && o.seq >= 0 && Math.floor(o.seq) === o.seq &&
     o.change && typeof o.change === 'object' && !Array.isArray(o.change);
-  return ok ? { seq: o.seq, change: cleanChange(o.change) } : { seq: 0, change: {} };
+  if (!ok) return { seq: 0, change: {}, at: {} };
+  const change = cleanChange(o.change);
+  return { seq: o.seq, change, at: cleanAt(change, o.at, o.seq) };
 }
 
+// compared as bytes: a path with characters outside ASCII has more bytes than letters, and must not throw
 function sameToken(a, b) {
-  if (typeof a !== 'string' || a.length !== b.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  if (typeof a !== 'string') return false;
+  const x = Buffer.from(a, 'utf8'), y = Buffer.from(b, 'utf8');
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
+
+const isJson = req => String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase() === 'application/json';
 
 function createPhone(opts) {
   const dir = opts.dir, pagePath = opts.pagePath;
@@ -209,7 +234,9 @@ function createPhone(opts) {
   }
 
   function addChange(change) {
-    inbox = { seq: inbox.seq + 1, change: Object.assign({}, inbox.change, change) };
+    const seq = inbox.seq + 1, at = Object.assign({}, inbox.at);
+    Object.keys(change).forEach(k => { at[FIELDS[k]] = seq; });
+    inbox = { seq, change: Object.assign({}, inbox.change, change), at };
     try { writeSecret(inboxFile, JSON.stringify(inbox)); } catch (e) {}   // kept in memory either way
   }
 
@@ -261,8 +288,15 @@ function createPhone(opts) {
     res.end(JSON.stringify(o));
   }
 
+  // a body that a page in another origin could send without asking first; the phone page always sends JSON
+  function notJson(req, res) {
+    res.writeHead(415, { 'content-type': 'application/json', connection: 'close' });
+    res.end(JSON.stringify({ error: 'send application/json' }), () => req.destroy());
+  }
+
   // a POST route: read the body, check it, put the clean change in the inbox, answer with the state
   function change(req, res, pick, error) {
+    if (!isJson(req)) return notJson(req, res);
     readJson(req, res, MAX_JSON, body => {
       const c = pick(body);
       if (!c) return json(res, 400, { error });
@@ -294,6 +328,7 @@ function createPhone(opts) {
   }
 
   function deletePhoto(req, res) {
+    if (!isJson(req)) return notJson(req, res);
     readJson(req, res, MAX_JSON, b => {
       const file = findPhoto(b.id);
       if (!file) return json(res, 404, { error: 'unknown photo' });
@@ -331,13 +366,17 @@ function createPhone(opts) {
       const id = crypto.randomBytes(8).toString('hex');
       const part = path.join(photoDir, '.part-' + id), final = path.join(photoDir, id + '.jpg');
       const out = fs.createWriteStream(part, { flags: 'wx', mode: 0o600 });
-      let size = 0, head = Buffer.alloc(0), finished = false;
-      // anything short of a whole, checked photo: no file left, slot free
+      let size = 0, head = Buffer.alloc(0), finished = false, closed = false;
+      out.on('close', () => { closed = true; });
+      // anything short of a whole, checked photo: no file left, slot free. The file is removed only once the stream
+      // has closed, since a stream stopped before its file opened still creates the file afterwards.
       const stop = (code, o) => {
         if (finished) return;
         finished = true;
+        const remove = () => fs.unlink(part, () => { busy = false; if (code) answer(code, o); else settled = true; });
+        if (closed) return remove();
+        out.once('close', remove);
         out.destroy();
-        fs.unlink(part, () => { busy = false; if (code) answer(code, o); else settled = true; });
       };
       out.on('error', () => stop(500, { error: 'write failed' }));
       req.on('aborted', () => stop());

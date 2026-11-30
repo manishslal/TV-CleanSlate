@@ -777,7 +777,15 @@ function phonePull(then) {
   phonePhotosAt = Date.now();
   svc('/phone/photos').then(function (j) { phonePhotos = (j.photos || []).map(function (id) { return SVC + '/phone/photo/' + id; }); }, function () {}).then(function () { if (then) then(); });
 }
-/* the inbox holds every field the phone has set, so only what differs from now is applied */
+/* the inbox holds every field the phone has ever set, with the seq each last changed at ("place" covers lat and lon):
+   only fields changed since Home last looked (had) are applied, so a later change made with the remote stays. An inbox
+   without seqs (an older helper) gives every field, as before. Tested on its own by webos/test/home-phone.test.js. */
+function phoneFields(c, at, had) {
+  var group = { source: 'source', place: 'place', lat: 'place', lon: 'place', saverMin: 'saverMin', saverClock: 'saverClock' }, out = {}, k;
+  for (k in c) if (Object.prototype.hasOwnProperty.call(c, k) && (!at || at[group[k]] > had)) out[k] = c[k];
+  return out;
+}
+/* and of those, only what differs from now */
 function applyPhone(c) {
   var wall = false;
   if (typeof c.source === 'string' && c.source !== S.source) { S.source = c.source; wall = true; }
@@ -794,7 +802,7 @@ function phonePoll() {
   if (!PHONE || phoneOff || document.hidden) return;
   svc('/phone/inbox').then(function (j) {
     var seq = typeof j.seq === 'number' ? j.seq : 0, had = read('home-phone-seq', 0);
-    if (seq > had && j.change) { write('home-phone-seq', seq); applyPhone(j.change); }
+    if (seq > had && j.change) { write('home-phone-seq', seq); applyPhone(phoneFields(j.change, j.at, had)); }
     else { if (seq < had) write('home-phone-seq', seq); phoneReport(); } /* a reset inbox starts counting again */
     if (S.source === 'phone' && Date.now() - phonePhotosAt > 60000) phonePull();
     phoneTimer = setTimeout(phonePoll, 3000);
