@@ -12,6 +12,11 @@ devices/lg-50up8000pua/CHANGELOG.md: reload-home.sh
 devices/lg-50up8000pua/CHANGELOG.md: debloat-stop.sh
 devices/lg-50up8000pua/CHANGELOG.md: scripts/debloat-stop.sh
 
+# The phone page's files on the LG, in /media/developer/cleanyourtv (TVC-14).
+webos/README.md: phone-photos/
+webos/README.md: phone-inbox.json
+webos/README.md: app/phone.html
+
 # Files of other projects (XMB TV Home, CleanYourTV, FireTV-Debloat) that the research notes and logs discuss.
 devices/onn-4k-streaming-box/CHANGELOG.md: android/build.sh
 devices/onn-4k-streaming-box/CHANGELOG.md: restore-launcher.sh

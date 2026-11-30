@@ -214,6 +214,9 @@ body.modal #scrim { opacity: 1; visibility: visible; }
 .row.f .bar { background: rgba(0,0,0,.45); }
 body.light .row.f .bar { background: rgba(255,255,255,.35); }
 .row.note { background: none; color: var(--dim); font-size: calc(21 * var(--u)); min-height: 0; line-height: 1.4; }
+/* the phone page's QR code: dark on a white square, whatever the panel's colours, so a phone camera reads it */
+.row.qr { justify-content: center; padding: calc(8 * var(--u)) 0; }
+.row.qr canvas { width: calc(340 * var(--u)); height: calc(340 * var(--u)); border-radius: calc(16 * var(--u)); image-rendering: pixelated; }
 .row input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: inherit; font: inherit; }
 #fgrid { display: grid; grid-template-columns: repeat(5, calc(252 * var(--u))); grid-auto-rows: calc(186 * var(--u)); column-gap: calc(46 * var(--u)); row-gap: calc(14 * var(--u)); justify-content: center; align-content: center; }
 #folder { position: fixed; left: 0; top: 0; width: 100%; height: 100%; z-index: 10; display: none; padding-top: calc(120 * var(--u)); }
@@ -282,9 +285,14 @@ body.idle #top { transform: translate(var(--driftx, 0), var(--drifty, 0)) scale(
 <div id="panel" class="panel"></div>
 <div id="folder"><h2 id="ftitle"></h2><div id="fgrid"></div></div>
 <div id="pin"><p id="pintitle"></p><div class="dots" id="pindots"></div><div class="keys" id="pinkeys"></div></div>
+<script id="qrlib">
+__QRCODE__
+</script>
 <script>
 /* Home for webOS: a web version of the io.manish.home home screen, served by CleanYourTV's Home takeover. */
 var API = 'http://127.0.0.1:8765', SVC = 'http://127.0.0.1:8766';
+/* the phone page (TVC-14): the LG's helper serves it on the home network; a Samsung web app can't listen, so its build sets false */
+var PHONE = true;
 var VERSION = '99.0.0';
 var COLS = 6, ROWS = 1, PITCH = 200, SCALE = 1, HOME_Y = 835, SHOWN = 4, DOCK_TOP = 800, DOCK_END = 1040, PEEK = false, PEEK_SHIFT = 0;
 var ORDER = ['netflix', 'youtube.leanback.v4', 'amazon', 'com.disney.disneyplus-prod', 'com.wbd.stream', 'hulu', 'com.apple.appletv',
@@ -316,7 +324,7 @@ function wallTint() { return darkNow() ? S.tintDark : S.tintLight; }
 if (S.clockStyle === 'flip') S.clockStyle = 'cards';
 var legacy = read('home-order', null);
 if (!S.order && legacy) S.order = legacy;
-function save() { write('home-settings', S); }
+function save() { write('home-settings', S); phoneReport(); }
 var colors = read('home-colors', {});
 
 var tiles = [], focus = 0, row = 0, active = 0, lastKey = Date.now(), moving = false, held = null, zone = 'grid', allApps = [], allInputs = [], wx = null;
@@ -457,7 +465,7 @@ function placeClock(el, readable) {
 }
 function nextPhoto() {
   if (document.hidden) return;
-  var list = S.source === 'plexp' && plexPhotos.length ? plexPhotos : STILLS;
+  var list = S.source === 'plexp' && plexPhotos.length ? plexPhotos : S.source === 'phone' && phonePhotos.length ? phonePhotos : STILLS;
   var el = $('photo'), url = list[Math.floor(Math.random() * list.length)];
   el.crossOrigin = null;
   el.onerror = null;
@@ -708,8 +716,10 @@ function next() {
   if (document.hidden || $('v' + (1 - active)).onplaying) return;
   /* Efficient keeps still pictures and stops moving wallpaper */
   if (collection()) return nextPic();
-  if (S.effects === 'lite' && S.source !== 'plexp') { if (STILLS.length) nextPhoto(); return; }
+  if (S.effects === 'lite' && S.source !== 'plexp' && S.source !== 'phone') { if (STILLS.length) nextPhoto(); return; }
   if (S.source === 'plexp' && plexPhotos.length) return nextPhoto();
+  /* My Photos with none sent yet shows the built-in stills */
+  if (S.source === 'phone' && (phonePhotos.length || STILLS.length)) return nextPhoto();
   if (!queue.length) queue = shuffle(pool().slice());
   var v = $('v' + (1 - active)), old = $('v' + active), item = queue.pop();
   v.onplaying = function () {
@@ -890,6 +900,81 @@ function drift() {
 }
 /* The TV's own screensaver stays away while Home's is on: the helper answers it (LG; nothing on Samsung) */
 function tellSaver() { svc('/saver?min=' + S.saverMin).catch(function () {}); }
+
+/* ---- the phone page (TVC-14): phone-svc.js keeps what a phone asked for in an inbox; Home applies it and reports back ---- */
+var phoneOff = false, phoneTimer = 0, phonePhotos = [], phonePhotosAt = 0;
+/* what Home shows now, so the phone page can tick it; every poll sends it, which is how the phone knows Home is open.
+   A plain-text body keeps it a simple request (no preflight) */
+function phoneReport() {
+  if (!PHONE || phoneOff) return;
+  fetch(SVC + '/phone/report', { method: 'POST', body: JSON.stringify({ source: S.source, place: S.place, saverMin: S.saverMin, saverClock: S.saverClock, seq: read('home-phone-seq', 0) }) }).catch(function () {});
+}
+function phonePull(then) {
+  phonePhotosAt = Date.now();
+  svc('/phone/photos').then(function (j) { phonePhotos = (j.photos || []).map(function (id) { return SVC + '/phone/photo/' + id; }); }, function () {}).then(function () { if (then) then(); });
+}
+/* the inbox holds every field the phone has ever set, with the seq each last changed at ("place" covers lat and lon):
+   only fields changed since Home last looked (had) are applied, so a later change made with the remote stays. An inbox
+   without seqs (an older helper) gives every field, as before. Tested on its own by webos/test/home-phone.test.js. */
+function phoneFields(c, at, had) {
+  var group = { source: 'source', place: 'place', lat: 'place', lon: 'place', saverMin: 'saverMin', saverClock: 'saverClock' }, out = {}, k;
+  for (k in c) if (Object.prototype.hasOwnProperty.call(c, k) && (!at || at[group[k]] > had)) out[k] = c[k];
+  return out;
+}
+/* and of those, only what differs from now */
+function applyPhone(c) {
+  var wall = false;
+  if (typeof c.source === 'string' && c.source !== S.source) { S.source = c.source; wall = true; }
+  if (typeof c.place === 'string' && typeof c.lat === 'number' && typeof c.lon === 'number' && (c.place !== S.place || c.lat !== S.lat || c.lon !== S.lon)) { S.place = c.place; S.lat = c.lat; S.lon = c.lon; loadWeather(); }
+  if (typeof c.saverMin === 'number' && c.saverMin !== S.saverMin) { S.saverMin = c.saverMin; tellSaver(); }
+  if (typeof c.saverClock === 'boolean') S.saverClock = c.saverClock;
+  save(); theme(); clock(true); line();
+  if (stack.length) drawPage(true);
+  if (wall) { if (S.source === 'phone') phonePull(restartWall); else restartWall(); }
+}
+/* every 3 seconds while Home is in front; a helper without the phone page (404) or none at all stops it until Home comes back */
+function phonePoll() {
+  clearTimeout(phoneTimer);
+  if (!PHONE || phoneOff || document.hidden) return;
+  svc('/phone/inbox').then(function (j) {
+    var seq = typeof j.seq === 'number' ? j.seq : 0, had = read('home-phone-seq', 0);
+    if (seq > had && j.change) { write('home-phone-seq', seq); applyPhone(phoneFields(j.change, j.at, had)); }
+    else { if (seq < had) write('home-phone-seq', seq); phoneReport(); } /* a reset inbox starts counting again */
+    if (S.source === 'phone' && Date.now() - phonePhotosAt > 60000) phonePull();
+    phoneTimer = setTimeout(phonePoll, 3000);
+  }, function () { phoneOff = true; });
+}
+document.addEventListener('visibilitychange', function () {
+  clearTimeout(phoneTimer);
+  if (!document.hidden) { phoneOff = false; phonePoll(); }
+});
+function drawQr(c, text) {
+  var q = qrcode(0, 'M'), cell = 8, pad = 4, n, x, r, k;
+  q.addData(text);
+  q.make();
+  n = q.getModuleCount();
+  c.width = c.height = (n + pad * 2) * cell;
+  x = c.getContext('2d');
+  x.fillStyle = '#fff';
+  x.fillRect(0, 0, c.width, c.height);
+  x.fillStyle = '#000';
+  for (r = 0; r < n; r++) for (k = 0; k < n; k++) if (q.isDark(r, k)) x.fillRect((k + pad) * cell, (r + pad) * cell, cell, cell);
+}
+function pagePhone() {
+  var link = '', msg = '', page = { title: 'Set up from your phone', sub: 'Scan the code with your phone\u2019s camera. The phone must be on the same Wi-Fi as the TV.', rows: function () {
+    if (link) return [{ qr: link, note: true }, { label: link, note: true }];
+    return [{ label: msg || 'Loading\u2026', note: true }];
+  } };
+  function done() { if (stack[stack.length - 1] === page) drawPage(true); }
+  svc('/phone/info').then(function (info) {
+    if (!info || !info.token) { msg = 'Phone page unavailable'; return done(); }
+    return svc('/net').then(function (n) {
+      var w = n.wired && n.wired.state === 'connected' && n.wired.ipAddress ? n.wired : n.wifi && n.wifi.state === 'connected' && n.wifi.ipAddress ? n.wifi : null;
+      if (w) link = 'http://' + w.ipAddress + ':' + (info.port || 8791) + '/' + info.token + '/'; else msg = 'The TV is offline';
+    }, function () { msg = 'The TV is offline'; }).then(done);
+  }, function () { msg = 'Phone page unavailable'; done(); });
+  return page;
+}
 function saver(on) {
   var c = document.body.classList;
   if (on === c.contains('idle')) return;
@@ -1213,10 +1298,12 @@ function drawPage(keep) {
   if (!keep) { pageAt = 0; while (rows[pageAt] && rows[pageAt].note) pageAt++; }
   rows.forEach(function (r, i) {
     var v = r.value ? (typeof r.value === 'function' ? r.value() : r.value) : '';
-    h += '<div class="row' + (r.note ? ' note' : '') + (i === pageAt ? ' f' : '') + '">' + (r.icon ? svg(r.icon) : '') + (r.input ? '<input id="field" placeholder="' + esc(r.input) + '" value="' + esc(r.text || '').replace(/"/g, '&quot;') + '">' : '<span class="l">' + esc(r.label) + '</span>') +
+    h += '<div class="row' + (r.note ? ' note' : '') + (r.qr ? ' qr' : '') + (i === pageAt ? ' f' : '') + '">' + (r.icon ? svg(r.icon) : '') + (r.qr ? '<canvas data-qr="' + esc(r.qr).replace(/"/g, '&quot;') + '"></canvas>' : r.input ? '<input id="field" placeholder="' + esc(r.input) + '" value="' + esc(r.text || '').replace(/"/g, '&quot;') + '">' : '<span class="l">' + esc(r.label) + '</span>') +
       (r.bar !== undefined ? '<span class="bar"><i style="width:' + (typeof r.bar === 'function' ? r.bar() : r.bar) + '%"></i></span>' : '') + (v !== '' ? '<span class="v">' + esc(v) + '</span>' : '') + (r.to ? svg('CHEVRON_RIGHT') : '') + '</div>';
   });
   el.innerHTML = h + '</div>';
+  var qr = el.querySelector('canvas[data-qr]');
+  if (qr) drawQr(qr, qr.getAttribute('data-qr'));
   el.className = 'panel on';
   el.style.animation = keep ? 'none' : '';
   var box = $('rows'), f = box.children[pageAt];
@@ -1278,12 +1365,14 @@ function pagePersonalize() {
     { label: 'Headlines', icon: 'LANGUAGE', to: pageNews },
     { label: 'Hidden Apps', icon: 'VISIBILITY_OFF', to: pageHidden },
     { label: 'Plex', icon: 'PLAY_CIRCLE', to: pagePlex },
-    { label: 'Passcode', icon: 'VERIFIED_USER', to: pagePin } ] };
+    { label: 'Passcode', icon: 'VERIFIED_USER', to: pagePin } ].concat(PHONE ? [{ label: 'Set up from your phone', icon: 'WIFI', to: pagePhone }] : []) };
 }
 function pageWall() {
   var cats = [['landscapes', 'Landscapes'], ['cities', 'Cities'], ['space', 'Space'], ['underwater', 'Underwater']];
   return { title: 'Wallpaper', rows: function () {
-    var rows = [choice('Source', [['aerial', 'Aerial Videos'], ['bing', 'Bing Daily'], ['nasa', 'NASA Earth'], ['wiki', 'Wikimedia Daily'], ['earth', 'Earth View'], ['mix', 'Every Source, Daily'], ['plexv', 'My Videos (Plex)'], ['plexp', 'My Photos (Plex)']], function () { return S.source; }, function (v) { S.source = v; restartWall(); })];
+    var sources = [['aerial', 'Aerial Videos'], ['bing', 'Bing Daily'], ['nasa', 'NASA Earth'], ['wiki', 'Wikimedia Daily'], ['earth', 'Earth View'], ['mix', 'Every Source, Daily'], ['plexv', 'My Videos (Plex)'], ['plexp', 'My Photos (Plex)']];
+    if (PHONE) sources.push(['phone', 'My Photos']);
+    var rows = [choice('Source', sources, function () { return S.source; }, function (v) { S.source = v; if (v === 'phone') phonePull(restartWall); else restartWall(); })];
     rows.push(choice('Aerial Quality', [['hd', '1080p'], ['uhd', '4K']], function () { return S.quality; }, function (v) { S.quality = v; queue = []; restartWall(); }));
     cats.forEach(function (c) {
       rows.push({ label: c[1], value: function () { return S.cats.indexOf(c[0]) >= 0 ? 'On' : 'Off'; }, step: function () {
@@ -1615,6 +1704,8 @@ document.addEventListener('webOSRelaunch', function () { tellSaver(); dropHeld()
 
 /* ---- start ---- */
 tellSaver();
+/* the phone's photos are only listed by the helper, so My Photos starts again once they are in */
+if (PHONE) { phonePull(S.source === 'phone' ? restartWall : null); phonePoll(); }
 $('glow').style.transform = 'scale(' + window.innerWidth / 96 + ')';
 $('f0').style.transform = $('f1').style.transform = $('g0').style.transform = $('g1').style.transform = 'scale(' + window.innerWidth / 192 + ')';
 theme();
