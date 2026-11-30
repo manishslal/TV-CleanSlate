@@ -223,16 +223,18 @@ test('a blocked address does not block another address', async () => {
 // ---- task 2: inbox, report and state ----
 
 const T = '/testtkn2';
-const inbox = t => get(t.localPort, '/phone/inbox').then(r => r.json);
-const report = (t, o) => postJson(t.localPort, '/phone/report', o);
+// the loopback routes need the Home key since TVC-16 (tested in tile-pictures.test.js); the inbox's tiles version is tested there too
+const K = t => '?k=' + t.phone.key;
+const inbox = t => get(t.localPort, '/phone/inbox' + K(t)).then(r => { delete r.json.tiles; return r.json; });
+const report = (t, o) => postJson(t.localPort, '/phone/report' + K(t), o);
 
 test('/phone/info gives token and port', async () => {
   const t = await start({ token: 'testtkn2' });
   try {
-    const r = await get(t.localPort, '/phone/info');
+    const r = await get(t.localPort, '/phone/info' + K(t));
     assert.strictEqual(r.status, 200);
     assert.deepStrictEqual(r.json, { token: 'testtkn2', port: 8791 });
-    assert.strictEqual(r.headers['access-control-allow-origin'], '*');
+    assert.strictEqual(r.headers['access-control-allow-origin'], undefined, 'no longer readable by any page (TVC-16)');
   } finally { t.close(); }
 });
 
@@ -492,10 +494,10 @@ test('saved photo is listed and served', async () => {
     assert.strictEqual(back.status, 200);
     assert.strictEqual(back.headers['content-type'], 'image/jpeg');
     assert.ok(back.body.equals(body));
-    assert.deepStrictEqual((await get(t.localPort, '/phone/photos')).json, { photos: [r.json.id] });
-    const local = await get(t.localPort, '/phone/photo/' + r.json.id);
+    assert.deepStrictEqual((await get(t.localPort, '/phone/photos' + K(t))).json, { photos: [r.json.id] });
+    const local = await get(t.localPort, '/phone/photo/' + r.json.id + K(t));
     assert.strictEqual(local.status, 200);
-    assert.strictEqual(local.headers['access-control-allow-origin'], '*');
+    assert.strictEqual(local.headers['access-control-allow-origin'], undefined, 'no longer readable by any page (TVC-16)');
     assert.ok(local.body.equals(body));
     const s = (await get(t.port, T + '/api/state')).json;
     assert.deepStrictEqual(s.photos, [{ id: r.json.id, bytes: body.length }]);
@@ -508,7 +510,7 @@ test('photos are listed newest first', async () => {
     const a = (await upload(t, jpeg())).json.id;
     fs.utimesSync(path.join(photosDir(t), a + '.jpg'), new Date(1e12), new Date(1e12));
     const b = (await upload(t, jpeg())).json.id;
-    assert.deepStrictEqual((await get(t.localPort, '/phone/photos')).json.photos, [b, a]);
+    assert.deepStrictEqual((await get(t.localPort, '/phone/photos' + K(t))).json.photos, [b, a]);
   } finally { t.close(); }
 });
 
@@ -666,7 +668,7 @@ test('path traversal in photo id is 404', async () => {
       const r = await get(t.port, T + '/api/photo/' + id);
       assert.strictEqual(r.status, 404, id);
       assert.strictEqual(r.text, '', id);
-      assert.strictEqual((await get(t.localPort, '/phone/photo/' + id)).status, 404, id);
+      assert.strictEqual((await get(t.localPort, '/phone/photo/' + id + K(t))).status, 404, id);
     }
     assert.ok(fs.existsSync(path.join(t.dir, 'phone-token')));
     assert.strictEqual(files(t).length, 1);
@@ -728,7 +730,8 @@ test('with the phone module, its loopback routes answer before the old ones', as
   await new Promise(r => srv.on('listening', r));
   try {
     const port = srv.address().port;
-    assert.deepStrictEqual((await get(port, '/phone/info')).json, { token: 'testtkn2', port: 8791 });
+    assert.deepStrictEqual((await get(port, '/phone/info' + K(t))).json, { token: 'testtkn2', port: 8791 });
+    assert.strictEqual((await get(port, '/phone/info')).status, 403, 'and with no key, refused before the old routes');
     assert.strictEqual((await get(port, '/nope')).status, 404);
   } finally { srv.close(); t.close(); }
 });

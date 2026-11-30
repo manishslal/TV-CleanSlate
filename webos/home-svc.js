@@ -111,7 +111,7 @@ function guardSaver() {
 // The phone page (TVC-14) is a separate file, so a missing or broken one never stops the routes above.
 const DIR = '/media/developer/cleanyourtv';
 function loadPhone(requireFn) {
-  try { return requireFn(__dirname + '/phone-svc.js').createPhone({ dir: DIR, pagePath: DIR + '/app/phone.html' }); } catch (e) { return null; }
+  try { return requireFn(__dirname + '/phone-svc.js').createPhone({ dir: DIR, pagePath: DIR + '/app/phone.html', icon }); } catch (e) { return null; }
 }
 function makeHandler(phone) {
   return (req, res) => {

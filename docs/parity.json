@@ -241,10 +241,10 @@
       "id": "custom-tile-icons",
       "name": "Give an app's tile a picture of your own",
       "android": "done",
-      "webos": "missing",
+      "webos": "done",
       "tizen": "missing",
       "lite": "frozen",
-      "note": "Android sends the picture from the phone page, so the web builds need that first or another way in."
+      "note": "Set from the phone page's Tile Pictures section (TVC-16). Samsung has no phone page: a Tizen web app can't listen on the network, so it needs another way in."
     },
     {
       "id": "wallpaper-sources",
