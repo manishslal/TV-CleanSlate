@@ -569,10 +569,10 @@
       "id": "pill-dock-glass",
       "name": "Status pill's focus is the dock's clear glass, lit at the rim, with dark ink over a pale corner",
       "android": "done",
-      "webos": "partial",
+      "webos": "done",
       "tizen": "partial",
       "lite": "frozen",
-      "note": "Web keeps white ink on its focused pill."
+      "note": "Web (TVC-17) switches to dark ink where dark ink keeps 4.5:1 on the lit glass (a corner about 98/255 or brighter), earlier than Android's 150. Tizen is partial until seen on a Samsung."
     },
     {
       "id": "picture-collections",
@@ -596,9 +596,10 @@
       "id": "clock-shade-bright",
       "name": "The shade behind the clock as deep as white type needs on the picture, and a shade behind the pill where it is bright",
       "android": "done",
-      "webos": "missing",
-      "tizen": "missing",
-      "lite": "frozen"
+      "webos": "done",
+      "tizen": "partial",
+      "lite": "frozen",
+      "note": "Web (TVC-17) reads pictures whose server shares their pixels (the stills, Bing, NASA, Wikimedia); Earth View, Plex and films keep the plain shade. Tizen builds from the same page but is partial until seen on a Samsung."
     },
     {
       "id": "depth-effect",

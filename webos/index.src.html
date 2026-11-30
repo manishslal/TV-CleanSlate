@@ -123,6 +123,15 @@ body.right #pill { right: auto; left: calc(90 * var(--u)); }
 #pill span + svg { margin-left: calc(12 * var(--u)); margin-right: 0; }
 /* Focus is the dock's glass, lit: brighter and rimmed, not a solid plate beside a clear dock */
 #pill.f { background: linear-gradient(180deg, rgba(255,255,255,.3), rgba(255,255,255,.14)); box-shadow: inset 0 0 0 calc(2 * var(--u)) var(--rim), 0 calc(10 * var(--u)) calc(28 * var(--u)) var(--dockshadow); transform: scale(1.1); }
+/* TVC-17: over a pale corner the lit glass is pale too, and the focused pill takes dark ink, as Android's does */
+body.palepill #pill.f { color: #1d1d1f; text-shadow: none; }
+/* TVC-17: shades as deep as the clock's and the pill's ink need on a bright picture (placeShades); none on a dark one.
+   The clock's lives inside #top, so it moves and scales with the clock; the script sets its size and depth. */
+#cshade, #pshade i { position: absolute; opacity: 0; transition: opacity .8s; pointer-events: none; }
+#cshade { z-index: -1; }
+#pshade { position: fixed; left: 0; top: 0; transition: opacity .8s; pointer-events: none; }
+#pshade i { left: 0; top: 0; width: 100%; height: 100%; background-image: radial-gradient(closest-side, #000, rgba(0,0,0,.5) 50%, rgba(0,0,0,0)); }
+body.down #pshade, body.modal #pshade, body.idle #pshade { opacity: 0; }
 
 #gridwrap { position: fixed; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; transition: opacity .8s; }
 #grid { position: relative; display: grid; grid-template-columns: repeat(6, calc(252 * var(--u))); grid-auto-rows: calc(186 * var(--u)); column-gap: calc(46 * var(--u)); row-gap: calc(14 * var(--u)); padding: 0 calc(89 * var(--u)); transition: transform .22s ease-out; }
@@ -263,7 +272,8 @@ body.idle #top { transform: translate(var(--driftx, 0), var(--drifty, 0)) scale(
 <div id="sheet" class="fill"></div>
 <div id="dock"></div>
 <div id="hint">Down for all apps</div>
-<div id="top"><div id="clock"></div><div id="line"></div></div>
+<div id="top"><div id="cshade"></div><div id="clock"></div><div id="line"></div></div>
+<div id="pshade"><i></i></div>
 <div id="pill"></div>
 <div id="gridwrap"><div id="grid"></div></div>
 <div id="caption"></div>
@@ -347,6 +357,7 @@ function theme() {
   c.toggle('noplate', !S.plate);
   if (look !== lastGlass) { lastGlass = look; if (allApps.length) build(); }
   $('clock').className = S.clockStyle;
+  reshade();
 }
 
 /* ---- sound ---- */
@@ -436,8 +447,11 @@ function frost(i) {
 function stillsThenRetry() { nextPhoto(); clearTimeout(photoTimer); photoTimer = setTimeout(nextPic, 30000); }
 /* Auto: the clock where this picture is calmest, if its pixels can be read (Earth View's and Plex's may not) */
 function placeClock(el, readable) {
+  /* TVC-17: the same reading sets the shades behind the clock and the pill; none for a picture that can't be read */
+  shadeGrid = readable ? readGrid(el) : null;
+  reshade(0);
   if (S.clockPos !== 'auto') return;
-  var at = readable ? spotOf(el) : 'left';
+  var at = shadeGrid ? spotOf(shadeGrid) : 'left';
   if (at === autoPos) return;
   autoPos = at; write('home-autopos', autoPos); theme();
 }
@@ -521,28 +535,111 @@ function loadPics(src) {
     return list.length ? list : (hit ? hit.list : []);
   }).catch(function () { return hit ? hit.list : []; });
 }
-/* the calmest of three places along the top for the clock: least edge and contrast, not bright; the same rule as Android's Images.clockSpot */
-function spotOf(img) {
+/* the picture's brightness, 64x36, from the part the screen shows (as object-fit: cover crops it); null when its server does not share its pixels (Earth View) */
+function readGrid(img) {
   try {
     var cv = document.createElement('canvas'); cv.width = 64; cv.height = 36;
-    /* the part the screen shows, as object-fit: cover crops it */
     var g = cv.getContext('2d'), iw = img.naturalWidth, ih = img.naturalHeight, k = Math.max(64 / iw, 36 / ih), sw = 64 / k, sh = 36 / k;
     g.drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, 0, 0, 64, 36);
-    var px = g.getImageData(0, 0, 64, 36).data, L = [];
-    for (var k = 0; k < 64 * 36; k++) L.push(.2126 * px[k * 4] + .7152 * px[k * 4 + 1] + .0722 * px[k * 4 + 2]);
-    var best = 'left', score = 1e9;
-    [['left', 0, 27, .6], ['middle', 18, 46, 0], ['right', 37, 64, 0]].forEach(function (r) {
-      var sum = 0, sq = 0, edge = 0, n = 0;
-      for (var y = 3; y < 16; y++) for (var x = r[1]; x < r[2]; x++) {
-        var v = L[y * 64 + x]; sum += v; sq += v * v; n++;
-        if (x + 1 < 64) edge += Math.abs(v - L[y * 64 + x + 1]);
-        edge += Math.abs(v - L[(y + 1) * 64 + x]);
-      }
-      var mean = sum / n, sd = Math.sqrt(Math.max(0, sq / n - mean * mean)), sc = edge / n + sd * .5 + Math.max(0, mean - 170) * .15 - r[3];
-      if (sc < score) { score = sc; best = r[0]; }
-    });
-    return best;
-  } catch (e) { return 'left'; } /* a picture from a server that does not share its pixels: Earth View */
+    return shadeLuma(g.getImageData(0, 0, 64, 36).data);
+  } catch (e) { return null; }
+}
+/* the calmest of three places along the top for the clock: least edge and contrast, not bright; the same rule as Android's Images.clockSpot */
+function spotOf(L) {
+  var best = 'left', score = 1e9;
+  [['left', 0, 27, .6], ['middle', 18, 46, 0], ['right', 37, 64, 0]].forEach(function (r) {
+    var sum = 0, sq = 0, edge = 0, n = 0;
+    for (var y = 3; y < 16; y++) for (var x = r[1]; x < r[2]; x++) {
+      var v = L[y * 64 + x]; sum += v; sq += v * v; n++;
+      if (x + 1 < 64) edge += Math.abs(v - L[y * 64 + x + 1]);
+      edge += Math.abs(v - L[(y + 1) * 64 + x]);
+    }
+    var mean = sum / n, sd = Math.sqrt(Math.max(0, sq / n - mean * mean)), sc = edge / n + sd * .5 + Math.max(0, mean - 170) * .15 - r[3];
+    if (sc < score) { score = sc; best = r[0]; }
+  });
+  return best;
+}
+/* ---- TVC-17: shades as deep as the clock's and the pill's ink need on a bright picture (Android: Images.clockShade, pillShade) ---- */
+/* shade: begin */
+/* sRGB 0-255 to relative luminance, and back */
+function shadeLum(v) { v /= 255; return v <= .04045 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); }
+function shadeInv(l) { return 255 * (l <= .0031308 ? l * 12.92 : 1.055 * Math.pow(l, 1 / 2.4) - .055); }
+function shadeContrast(a, b) { return (Math.max(a, b) + .05) / (Math.min(a, b) + .05); }
+function inkLum(r, g, b) { return .2126 * shadeLum(r) + .7152 * shadeLum(g) + .0722 * shadeLum(b); }
+/* the brightest background (0-255) a light ink of luminance l keeps this contrast on */
+function shadeLimit(l, target) { return shadeInv((l + .05) / target - .05); }
+/* the clock's cream ink (--ink), aimed a little over 4.5:1 since the picture is read at 64x36; the pill's white ink and its dark ink when focused over a pale corner */
+var CLOCK_INK = inkLum(239, 231, 210), CLOCK_CAP = .6, CLOCK_LIMIT = shadeLimit(CLOCK_INK, 4.6);
+var DARK_INK = inkLum(29, 29, 31), PILL_GLASS = .22, PILL_CAP = .4, PILL_TARGET = 4.5;
+/* RGBA pixels to Rec. 709 luma, as Android reads them */
+function shadeLuma(px) {
+  var L = [];
+  for (var k = 0; k < px.length / 4; k++) L.push(.2126 * px[k * 4] + .7152 * px[k * 4 + 1] + .0722 * px[k * 4 + 2]);
+  return L;
+}
+/* how much black over the picture brings every column of the 64x36 grid in [x0,x1) x [y0,y1) under the ink's limit, held to cap */
+function shadeNeed(L, x0, x1, y0, y1, limit, cap) {
+  if (!L) return 0;
+  limit = limit || CLOCK_LIMIT; cap = cap || CLOCK_CAP;
+  x0 = Math.max(0, x0); x1 = Math.min(64, x1); y0 = Math.max(0, y0); y1 = Math.min(36, y1);
+  var a = 0;
+  for (var x = x0; x < x1; x++) {
+    var sum = 0, n = 0;
+    for (var y = y0; y < y1; y++) { sum += L[y * 64 + x]; n++; }
+    if (n && sum / n > limit) a = Math.max(a, 1 - limit * n / sum);
+  }
+  return Math.min(a, cap);
+}
+/* The pill over a corner this bright (0-255): a soft shade where white text would wash out, as Android's (up to 40%), and dark ink on
+   the focused glass where that keeps 4.5:1; between the two, a faint shade that keeps white at 4.5:1 (about 80 to 98) */
+function pillLook(L) {
+  var g = PILL_GLASS, white = (shadeLimit(1, PILL_TARGET) - 255 * g) / (1 - g);
+  var darkBg = shadeInv(PILL_TARGET * (DARK_INK + .05) - .05), dark = (darkBg - 255 * g) / (1 - g);
+  if (L <= white) return { a: 0, dark: false };
+  var a = Math.min(PILL_CAP, Math.max(0, 1 - shadeLimit(1, PILL_TARGET) / L));
+  if (a < .03) a = 0;
+  if (L * (1 - a) >= dark) return { a: a, dark: true };
+  return { a: Math.min(PILL_CAP, 1 - white / L), dark: false };
+}
+/* shade: end */
+var shadeGrid = null, reshadeTimer = 0;
+/* after the clock or the pill moves, grows or changes (their transitions take .22 s) */
+function reshade(wait) { clearTimeout(reshadeTimer); reshadeTimer = setTimeout(placeShades, wait === 0 ? 0 : 350); }
+function rectOf(el) { var r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect(); }
+function gridOf(r) { var kx = 64 / window.innerWidth, ky = 36 / window.innerHeight; return [Math.floor(r.left * kx), Math.ceil(r.right * kx), Math.floor(r.top * ky), Math.ceil(r.bottom * ky)]; }
+function placeShades() {
+  if (document.body.classList.contains('down')) return;
+  var top = $('top'), cs = $('cshade'), pi = $('pshade').firstChild, a = 0;
+  /* the clock and its date line, on screen, then in #top's own units, since #top scales and drifts */
+  var t = top.getBoundingClientRect(), s = top.offsetWidth ? t.width / top.offsetWidth : 0, box = null;
+  [rectOf($('clock')), rectOf($('line'))].forEach(function (r) {
+    if (!r.width || !r.height) return;
+    box = box ? { l: Math.min(box.l, r.left), t: Math.min(box.t, r.top), r: Math.max(box.r, r.right), b: Math.max(box.b, r.bottom) } : { l: r.left, t: r.top, r: r.right, b: r.bottom };
+  });
+  if (box && s) {
+    /* solid over the clock, fading out past it: an oval whose solid part holds the box's corners */
+    var u = window.innerWidth / 1920, bw = (box.r - box.l) / 2, bh = (box.b - box.t) / 2, ex = bw + 150 * u, ey = bh + 120 * u;
+    var f = Math.round(Math.sqrt(bw * bw / (ex * ex) + bh * bh / (ey * ey)) * 100);
+    cs.style.left = ((box.l + box.r) / 2 - ex - t.left) / s + 'px';
+    cs.style.top = ((box.t + box.b) / 2 - ey - t.top) / s + 'px';
+    cs.style.width = 2 * ex / s + 'px';
+    cs.style.height = 2 * ey / s + 'px';
+    cs.style.backgroundImage = 'radial-gradient(closest-side, #000, #000 ' + f + '%, rgba(0,0,0,0))';
+    var g = gridOf({ left: box.l, right: box.r, top: box.t, bottom: box.b });
+    a = shadeNeed(shadeGrid, g[0], g[1], g[2], g[3]);
+  }
+  cs.style.opacity = a.toFixed(3);
+  /* the pill: its corner's brightness sets its shade and, when focused, its ink */
+  var p = $('pill').getBoundingClientRect(), look = { a: 0, dark: false };
+  if (p.width && shadeGrid) {
+    var pg = gridOf(p), sum = 0, n = 0;
+    for (var y = Math.max(0, pg[2]); y < Math.min(36, pg[3]); y++) for (var x = Math.max(0, pg[0]); x < Math.min(64, pg[1]); x++) { sum += shadeGrid[y * 64 + x]; n++; }
+    if (n) look = pillLook(sum / n);
+    var u2 = window.innerWidth / 1920, w = p.width + 240 * u2, h = p.height + 180 * u2, ps = $('pshade').style;
+    ps.left = p.left + p.width / 2 - w / 2 + 'px'; ps.top = p.top + p.height / 2 - h / 2 + 'px'; ps.width = w + 'px'; ps.height = h + 'px';
+  }
+  pi.style.opacity = look.a.toFixed(3);
+  document.body.classList.toggle('palepill', look.dark);
 }
 function nextPic() {
   var src = collection();
@@ -581,6 +678,7 @@ function next() {
   var v = $('v' + (1 - active)), old = $('v' + active), item = queue.pop();
   v.onplaying = function () {
     v.onplaying = null; v.className = 'on'; old.className = ''; active = 1 - active;
+    shadeGrid = null; reshade(0);
     $('caption').textContent = item[1] || '';
     frost(item[3]);
     setTimeout(function () { old.pause(); old.removeAttribute('src'); old.load(); }, 1600);
@@ -693,6 +791,7 @@ function line() {
   var date = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
   var w = wx && S.showWeather ? ' <span>&nbsp;·&nbsp; ' + esc(S.place) + ' ' + svg(wx.icon) + Math.round(S.fahrenheit ? wx.t : (wx.t - 32) * 5 / 9) + '°' + (S.fahrenheit ? 'F' : 'C') + ' ' + esc(wx.text) + '</span>' : '';
   $('line').innerHTML = esc(date) + w;
+  reshade();
 }
 
 /* ---- weather ---- */
@@ -751,6 +850,7 @@ function drift() {
   r.setProperty('--driftx', driftSide() * Math.round(Math.random() * 760) * window.innerWidth / 1920 + 'px');
   r.setProperty('--drifty', Math.round(Math.random() * 520) * window.innerWidth / 1920 + 'px');
   driftTimer = setTimeout(drift, 60000);
+  reshade();
 }
 /* The TV's own screensaver stays away while Home's is on: the helper answers it (LG; nothing on Samsung) */
 function tellSaver() { svc('/saver?min=' + S.saverMin).catch(function () {}); }
@@ -761,6 +861,7 @@ function saver(on) {
   c.toggle('noclock', on && !S.saverClock);
   if (on) { drift(); nextStory(); }
   else { clearTimeout(driftTimer); clearTimeout(storyTimer); c.remove('news'); }
+  reshade();
   /* a picture collection: the screensaver moves through the last few, Home keeps the newest */
   if (collection()) { clearTimeout(photoTimer); nextPic(); }
 }
@@ -958,7 +1059,8 @@ function paint() {
   var r = Math.floor(focus / COLS), down = zone === 'grid' && r >= ROWS;
   /* as Android rests the grid: the focused row second from the top, the row above it still in view */
   row = down ? Math.max(0, r - 1) : 0;
-  document.body.classList.toggle('down', down);
+  /* the shades are measured with the clock at home, so again on the way back from the grid */
+  if (down !== document.body.classList.contains('down')) { document.body.classList.toggle('down', down); if (!down) reshade(); }
   tiles.forEach(function (t, i) { t.el.style.transform = PEEK && !down && i >= COLS ? 'translateY(' + PEEK_SHIFT + 'px)' : ''; });
   $('grid').style.transform = 'translateY(' + (down ? 170 - row * PITCH : HOME_Y) * window.innerWidth / 1920 + 'px) scale(' + SCALE + ')';
   var u = window.innerWidth / 1920;
