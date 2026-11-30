@@ -75,4 +75,7 @@ for name, data in (('__VIDEOS__', videos), ('__ICONS__', icons), ('__TOPICS__', 
 import shutil  # noqa: E402
 for wav in (android / 'res/raw').glob('ui_*.wav'):
     shutil.copy(wav, here / wav.name)
+
+# The phone page (TVC-14), served by phone-svc.js to phones on the home network; deployed as app/phone.html
+shutil.copy(here / 'phone.src.html', here / 'phone.html')
 print(len(videos), 'videos', len(icons), 'icons', len(topics), 'topics', len(s), 'bytes')

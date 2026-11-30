@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- the address holds the TV's token; the page also asks Open-Meteo for cities -->
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<title>LG Home</title>
+<style>
+  /* The phone page for the LG Home (TVC-14). The look is Android Home's phone page
+     (android/app/src/main/assets/web/index.html), cut down to what the LG can do. */
+  :root {
+    --bg: #f2f2f7; --card: #ffffff; --label: #000; --secondary: rgba(60,60,67,.6); --tertiary: rgba(60,60,67,.3);
+    --sep: rgba(60,60,67,.18); --tint: #007aff; --fill: rgba(118,118,128,.12); --danger: #ff3b30;
+    --ease-out: cubic-bezier(.23,1,.32,1);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #000; --card: #1c1c1e; --label: #fff; --secondary: rgba(235,235,245,.6); --tertiary: rgba(235,235,245,.3);
+      --sep: rgba(84,84,88,.6); --tint: #0a84ff; --fill: rgba(118,118,128,.24); --danger: #ff453a;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--label);
+    font: 17px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  }
+  button, input { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
+  :focus-visible { outline: 2px solid var(--tint); outline-offset: 2px; }
+
+  main { max-width: 720px; margin: 0 auto; padding: env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 40px); }
+  header { padding: 28px 4px 4px; }
+  header h1 { font-size: 34px; font-weight: 700; letter-spacing: -.02em; margin: 0; }
+  header p { margin: 2px 0 0; color: var(--secondary); font-size: 15px; }
+
+  h2 { font-size: 20px; font-weight: 700; letter-spacing: -.01em; margin: 28px 4px 10px; }
+  .foot { color: var(--secondary); font-size: 13px; margin: 7px 16px 0; }
+
+  /* Inset grouped list, as in iOS Settings. */
+  .list { background: var(--card); border-radius: 12px; overflow: hidden; }
+  .item {
+    position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 11px 16px;
+    border: 0; background: none; text-align: left; cursor: pointer; transition: background-color .2s ease;
+  }
+  .item + .item::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: .5px; background: var(--sep); }
+  .item:active { background: var(--fill); transition-duration: 0s; }
+  .item .txt { flex: 1; min-width: 0; }
+  .item .val { color: var(--secondary); white-space: nowrap; }
+  .item.note { cursor: default; color: var(--secondary); }
+  .item.note:active { background: none; }
+  /* a real radio for the keyboard and screen readers; the tick is what shows */
+  .item input[type=radio] { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+  .item:has(input[type=radio]:focus-visible) { box-shadow: inset 0 0 0 2px var(--tint); }
+  .tick { color: var(--tint); flex-shrink: 0; opacity: 0; transform: scale(.8); transition: opacity .15s ease, transform .2s var(--ease-out); }
+  input:checked ~ .tick { opacity: 1; transform: none; }
+  .switch {
+    appearance: none; -webkit-appearance: none; position: relative; flex-shrink: 0; width: 51px; height: 31px; margin: 0;
+    border-radius: 16px; background: var(--fill); cursor: pointer; transition: background-color .2s ease;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff;
+    box-shadow: 0 3px 8px rgba(0,0,0,.15), 0 1px 1px rgba(0,0,0,.16); transition: transform .25s var(--ease-out);
+  }
+  .switch:checked { background: #34c759; }
+  .switch:checked::after { transform: translateX(20px); }
+
+  .field { display: flex; align-items: center; gap: 8px; }
+  .field input {
+    flex: 1; min-width: 0; font-size: 17px; color: var(--label); background: none; border: 0; outline: none; padding: 0;
+  }
+  .field input::placeholder { color: var(--tertiary); }
+  .link { appearance: none; border: 0; background: none; color: var(--tint); padding: 0; cursor: pointer; font-weight: 600; min-height: 44px; }
+  .link[disabled] { opacity: .4; }
+
+  .btn {
+    display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 50px; padding: 14px; border: 0; border-radius: 12px;
+    background: var(--tint); color: #fff; font-weight: 600; cursor: pointer; transition: transform .16s var(--ease-out), opacity .2s ease;
+  }
+  .btn:active { transform: scale(.97); }
+  .btn[aria-disabled="true"] { opacity: .6; pointer-events: none; }
+  .btn input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 12px; margin-top: 14px; }
+  .ph { position: relative; margin: 0; }
+  .ph img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 12px; background: var(--fill); }
+  .ph button {
+    position: absolute; top: 6px; right: 6px; min-width: 44px; min-height: 32px; padding: 0 10px; border: 0; border-radius: 16px;
+    background: rgba(0,0,0,.55); color: #fff; font-size: 13px; font-weight: 600; cursor: pointer;
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  }
+  .ph button::before { content: ""; position: absolute; inset: -6px; }   /* a 44px target round the small chip */
+  .empty { color: var(--secondary); font-size: 15px; padding: 4px 4px 0; margin: 0; }
+
+  /* The one line that says where things stand: saved, waiting for Home, or a problem. */
+  .status {
+    position: sticky; top: 8px; z-index: 5; margin: 12px 0 0; padding: 12px 16px; border-radius: 12px;
+    background: var(--card); color: var(--label); font-size: 15px; box-shadow: 0 2px 12px rgba(0,0,0,.08);
+  }
+  .status.bad { color: var(--danger); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>LG Home</h1>
+    <p id="sub">Changes here show on the TV in a few seconds.</p>
+  </header>
+  <p id="status" class="status" role="status" aria-live="polite" hidden></p>
+
+  <section aria-labelledby="h-wall">
+    <h2 id="h-wall">Wallpaper</h2>
+    <div class="list" id="sources" role="radiogroup" aria-labelledby="h-wall"></div>
+  </section>
+
+  <section aria-labelledby="h-wx">
+    <h2 id="h-wx">Weather</h2>
+    <div class="list">
+      <div class="item note"><span class="txt">Location</span><span class="val" id="place">…</span></div>
+      <form class="item field" id="cityform" role="search">
+        <label for="city" class="txt" hidden>Search for a city</label>
+        <input id="city" type="search" placeholder="Search for a city" autocomplete="off" enterkeyhint="search" maxlength="60">
+        <button class="link" id="citygo" type="submit">Search</button>
+      </form>
+    </div>
+    <div class="list" id="cities" style="margin-top:10px" hidden></div>
+    <p class="foot" id="citynote" hidden></p>
+  </section>
+
+  <section aria-labelledby="h-saver">
+    <h2 id="h-saver">Screensaver</h2>
+    <p class="foot" id="l-after" style="margin:0 16px 7px">Start After</p>
+    <div class="list" id="mins" role="radiogroup" aria-labelledby="l-after"></div>
+    <div class="list" style="margin-top:14px">
+      <label class="item"><span class="txt">Show Clock</span><input class="switch" type="checkbox" id="clock"></label>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-photos">
+    <h2 id="h-photos">My Photos</h2>
+    <label class="btn" id="add"><input type="file" id="pick" accept="image/*" multiple>Add Photos</label>
+    <p class="foot" id="count"></p>
+    <p class="empty" id="nophotos" hidden>No photos yet</p>
+    <div class="grid" id="photos"></div>
+  </section>
+</main>
+<script>
+'use strict';
+// Every address is relative to /<token>/, so the page works whatever the TV's address and token.
+var base = location.pathname.replace(/\/?$/, '/');
+var SOURCES = [['aerial', 'Aerial Videos'], ['bing', 'Bing Daily'], ['nasa', 'NASA Earth'], ['wiki', 'Wikimedia Daily'], ['earth', 'Earth View'],
+  ['mix', 'Every Source, Daily'], ['plexv', 'My Videos (Plex)'], ['plexp', 'My Photos (Plex)'], ['phone', 'My Photos']];
+var MINS = [[2, '2 Minutes'], [5, '5 Minutes'], [10, '10 Minutes'], [20, '20 Minutes'], [0, 'Never']];
+var LATER = 'Saved. It will apply when Home is open on the TV.';
+var state = null, mine = {}, changedAt = 0, busy = false;
+var $ = function (id) { return document.getElementById(id); };
+var TICK = '<svg class="tick" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>';
+
+function call(path, body, type) {
+  var o = body === undefined ? {} : { method: 'POST', body: type ? body : JSON.stringify(body), headers: { 'content-type': type || 'application/json' } };
+  return fetch(base + path, o).then(function (r) {
+    return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) { var e = new Error(j.error || String(r.status)); e.status = r.status; e.body = j; throw e; } return j; });
+  });
+}
+function say(text, bad) {
+  var s = $('status');
+  s.hidden = !text;
+  s.textContent = text || '';
+  s.className = 'status' + (bad ? ' bad' : '');
+}
+
+// What to show: the value just sent until Home has taken it, else what Home reports.
+function shown(key) {
+  if (state && state.pending && key in mine) return mine[key];
+  var r = state && state.report;
+  return r ? r[key] : undefined;
+}
+
+// Built once, so the four-second refresh never moves the focus or the scroll; render() only ticks.
+function radios(box, name, list, onPick) {
+  box.innerHTML = list.map(function (x) {
+    return '<label class="item"><input type="radio" name="' + name + '" value="' + x[0] + '"><span class="txt">' + x[1] + '</span>' + TICK + '</label>';
+  }).join('');
+  box.onchange = function (e) { onPick(e.target.value); };
+}
+function tick(name, value) {
+  Array.prototype.forEach.call(document.getElementsByName(name), function (r) { r.checked = String(r.value) === String(value); });
+}
+radios($('sources'), 'source', SOURCES, function (v) { send('api/source', { source: v }, { source: v }); });
+radios($('mins'), 'min', MINS, function (v) { send('api/screensaver', { saverMin: +v }, { saverMin: +v }); });
+
+function render() {
+  tick('source', shown('source'));
+  tick('min', shown('saverMin'));
+  $('clock').checked = shown('saverClock') !== false;
+  $('place').textContent = shown('place') || 'Not set';
+  photos();
+  status();
+}
+
+function status() {
+  if (!state) return;
+  if (!state.pending) { if ($('status').textContent === LATER) say(''); return; }
+  if (!state.homeOpen || Date.now() - changedAt > 10000) say(LATER);
+}
+
+function load() {
+  return call('api/state').then(function (s) { state = s; render(); }, function () { say('Can’t reach the TV. Check that the phone is on the same Wi-Fi.', true); });
+}
+
+function send(path, body, local) {
+  Object.keys(local).forEach(function (k) { mine[k] = local[k]; });
+  changedAt = Date.now();
+  return call(path, body).then(function (s) { state = s; render(); if (s.pending && !s.homeOpen) say(LATER); },
+    function (e) { say(e.status === 400 ? 'The TV didn’t accept that.' : 'Can’t reach the TV. Try again.', true); load(); });
+}
+
+$('clock').onchange = function () { send('api/screensaver', { saverClock: this.checked }, { saverClock: this.checked }); };
+
+// Cities: the phone asks Open-Meteo, as the TV's own search does, and sends only the one picked.
+$('cityform').onsubmit = function (e) {
+  e.preventDefault();
+  var q = $('city').value.trim(), list = $('cities'), note = $('citynote');
+  if (!q) return;
+  $('citygo').disabled = true;
+  fetch('https://geocoding-api.open-meteo.com/v1/search?count=6&language=en&name=' + encodeURIComponent(q), { referrerPolicy: 'no-referrer' })
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      var found = (j.results || []).slice(0, 6);
+      note.hidden = !!found.length;
+      note.textContent = found.length ? '' : 'No cities found';
+      list.hidden = !found.length;
+      list.innerHTML = '';
+      found.forEach(function (f) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'item';
+        b.textContent = f.name + (f.admin1 ? ', ' + f.admin1 : '') + (f.country ? ', ' + f.country : '');
+        b.onclick = function () {
+          list.hidden = true; $('city').value = '';
+          send('api/city', { name: f.name, lat: f.latitude, lon: f.longitude }, { place: f.name });
+        };
+        list.appendChild(b);
+      });
+    })
+    .catch(function () { list.hidden = true; note.hidden = false; note.textContent = 'Search failed. Check the connection.'; })
+    .then(function () { $('citygo').disabled = false; });
+};
+
+// ---- photos ----
+function photos() {
+  var list = (state && state.photos) || [], lim = (state && state.limits) || { count: 50 };
+  $('count').textContent = list.length + ' of ' + lim.count + ' photos';
+  $('nophotos').hidden = list.length > 0;
+  var grid = $('photos'), have = {};
+  Array.prototype.forEach.call(grid.children, function (el) { have[el.dataset.id] = el; });
+  var keep = {};
+  list.forEach(function (p, i) {
+    keep[p.id] = 1;
+    var el = have[p.id];
+    if (!el) {
+      el = document.createElement('figure');
+      el.className = 'ph';
+      el.dataset.id = p.id;
+      el.innerHTML = '<img loading="lazy" alt="Photo ' + (i + 1) + '" src="api/photo/' + p.id + '"><button type="button" aria-label="Delete photo ' + (i + 1) + '">Delete</button>';
+      el.querySelector('button').onclick = function () { remove(p.id); };
+    }
+    grid.appendChild(el);   // newest first, as the TV lists them
+  });
+  Object.keys(have).forEach(function (id) { if (!keep[id]) grid.removeChild(have[id]); });
+}
+
+function remove(id) {
+  if (!confirm('Delete this photo from the TV?')) return;
+  call('api/photo/delete', { id: id }).then(function (s) { state = s; render(); }, function () { say('Couldn’t delete that photo. Try again.', true); load(); });
+}
+
+// Shrink to fit 4K, never larger, and send as JPEG: the TV only takes JPEG, and iPhone HEIC
+// or PNG come out of the canvas as JPEG all the same.
+function shrink(file) {
+  return new Promise(function (resolve, reject) {
+    var url = URL.createObjectURL(file), img = new Image();
+    img.onload = function () {
+      var k = Math.min(1, 3840 / img.naturalWidth, 2160 / img.naturalHeight);
+      var c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * k));
+      c.height = Math.max(1, Math.round(img.naturalHeight * k));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      c.toBlob(function (b) { b ? resolve(b) : reject(new Error('encode')); }, 'image/jpeg', 0.9);
+    };
+    img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('decode')); };
+    img.src = url;
+  });
+}
+var TOO_MUCH = { count: 'The TV is full: 50 photos is the most. Delete some first.', bytes: 'The TV is full: delete some photos first.', disk: 'Not enough space on the TV.' };
+function sendOne(blob, tries) {
+  return call('api/photo', blob, 'image/jpeg').catch(function (e) {
+    if (e.status === 409 && tries < 5) return new Promise(function (r) { setTimeout(r, 1500); }).then(function () { return sendOne(blob, tries + 1); });
+    throw e;
+  });
+}
+$('pick').onchange = function () {
+  var files = Array.prototype.slice.call(this.files || []), add = $('add'), done = 0, failed = 0;
+  this.value = '';
+  if (!files.length || busy) return;
+  busy = true;
+  add.setAttribute('aria-disabled', 'true');
+  var step = files.reduce(function (p, f, i) {
+    return p.then(function (stop) {
+      if (stop) return stop;
+      say('Sending ' + (i + 1) + ' of ' + files.length + '…');
+      return shrink(f).then(function (b) { return sendOne(b, 0); }).then(function () { done++; return load(); }, function (e) {
+        failed++;
+        if (e.status === 507) { say(TOO_MUCH[(e.body && e.body.reason) || 'bytes'], true); return 'stop'; }   // the rest would fail too
+        if (e.status === 413) say('That photo is too large.', true);
+        else if (e.message === 'decode' || e.message === 'encode') say('That file isn’t a photo this phone can read.', true);
+        else say('A photo didn’t send. Try again.', true);
+      });
+    });
+  }, Promise.resolve());
+  step.then(function () {
+    busy = false;
+    add.removeAttribute('aria-disabled');
+    if (!failed) say(done === 1 ? 'Photo sent.' : done + ' photos sent.');
+    load();
+  });
+};
+
+load();
+// Keep up with the TV: whether Home has taken the change, and changes made with the remote.
+setInterval(function () { if (!document.hidden) load(); }, 4000);
+document.addEventListener('visibilitychange', function () { if (!document.hidden) load(); });
+</script>
+</body>
+</html>

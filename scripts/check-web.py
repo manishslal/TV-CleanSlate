@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check the built web Home: its inline scripts parse (node --check) and use no ES6, since the
 TVs run Chromium 47 and up. Usage: scripts/check-web.py [built.html ...] (default: webos/index.html and tizen/build/index.html).
-Also runs node --check on webos/home-svc.js and webos/phone-svc.js, which run under the TV's own Node and may use modern syntax."""
+Also runs node --check on webos/home-svc.js and webos/phone-svc.js, which run under the TV's own Node and may use modern syntax,
+and on the phone page's script (webos/phone.src.html), which runs on the phone and is not held to ES5."""
 import re
 import subprocess
 import sys
@@ -58,6 +59,12 @@ for page in pages:
     es6_scan(code, label)
     if not failed:
         print('ok  ', label, 'has no ES6')
+
+phone_page = root / 'webos/phone.src.html'
+with tempfile.TemporaryDirectory() as tmp:
+    js = Path(tmp) / 'phone.js'
+    js.write_text('\n'.join(re.findall(r'<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>', phone_page.read_text(), re.S)))
+    node_check(js, 'webos/phone.src.html script')
 
 for svc in ('webos/home-svc.js', 'webos/phone-svc.js'):
     node_check(root / svc, svc)
