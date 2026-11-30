@@ -694,3 +694,41 @@ test('parseDf reads the free space from df -k', () => {
   assert.ok(isNaN(parseDf('')));
   assert.ok(isNaN(parseDf('garbage')));
 });
+
+// ---- task 4: the helper loads the module, and carries on without it ----
+
+test('helper serves 8766 when phone module throws on load', () => {
+  // requiring home-svc.js must start nothing (no listener, no luna-send) when it isn't the program
+  const svc = require('../home-svc.js');
+  assert.strictEqual(typeof svc.loadPhone, 'function');
+  assert.strictEqual(svc.loadPhone(() => { throw new Error('missing'); }), null);
+  assert.strictEqual(svc.loadPhone(() => ({ createPhone: () => { throw new Error('bad dir'); } })), null);
+  const fake = { token: 'testtkn2', listen() { return { on() {} }; } };
+  assert.strictEqual(svc.loadPhone(() => ({ createPhone: () => fake })), fake);
+});
+
+test('without the phone module, /phone/info says unavailable and old routes still answer', async () => {
+  const svc = require('../home-svc.js');
+  const srv = http.createServer(svc.makeHandler(null)).listen(0, '127.0.0.1');
+  await new Promise(r => srv.on('listening', r));
+  try {
+    const port = srv.address().port;
+    assert.deepStrictEqual((await get(port, '/phone/info')).json, { available: false });
+    // no luna-send off the TV: the old route still answers, with its usual "no"
+    assert.deepStrictEqual((await get(port, '/vol')).json, { returnValue: false });
+    assert.strictEqual((await get(port, '/phone/inbox')).status, 404);
+    assert.strictEqual((await get(port, '/nope')).status, 404);
+  } finally { srv.close(); }
+});
+
+test('with the phone module, its loopback routes answer before the old ones', async () => {
+  const svc = require('../home-svc.js');
+  const t = await start({ token: 'testtkn2' });
+  const srv = http.createServer(svc.makeHandler(t.phone)).listen(0, '127.0.0.1');
+  await new Promise(r => srv.on('listening', r));
+  try {
+    const port = srv.address().port;
+    assert.deepStrictEqual((await get(port, '/phone/info')).json, { token: 'testtkn2', port: 8791 });
+    assert.strictEqual((await get(port, '/nope')).status, 404);
+  } finally { srv.close(); t.close(); }
+});
