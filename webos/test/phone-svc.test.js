@@ -445,3 +445,252 @@ test('corrupt inbox file starts empty', async () => {
     } finally { t.close(); }
   }
 });
+
+// ---- task 3: photos ----
+
+const { parseDf } = require('../phone-svc.js');
+const MB8 = 8388608;
+const jpeg = n => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(n || 1000, 7)]);
+const photosDir = t => path.join(t.dir, 'phone-photos');
+const files = t => fs.readdirSync(photosDir(t));
+const upload = (t, body, type) => request(t.port, 'POST', T + '/api/photo', body, { 'content-type': type || 'image/jpeg', 'content-length': body.length });
+const wait = ms => new Promise(r => setTimeout(r, ms));
+// a file of the given size that takes no space (sparse), named like a stored photo
+function seed(t, bytes) {
+  const id = require('crypto').randomBytes(8).toString('hex');
+  const fd = fs.openSync(path.join(photosDir(t), id + '.jpg'), 'w');
+  fs.ftruncateSync(fd, bytes);
+  fs.closeSync(fd);
+  return id;
+}
+// starts an upload and hands back the request so a test can write, wait and stop it
+function openUpload(t, headers) {
+  let resolve;
+  const done = new Promise(r => { resolve = r; });
+  const req = http.request({ host: '127.0.0.1', port: t.port, method: 'POST', path: T + '/api/photo', headers: Object.assign({ 'content-type': 'image/jpeg' }, headers) }, res => {
+    const c = [];
+    res.on('data', d => c.push(d));
+    res.on('end', () => { let json; try { json = JSON.parse(Buffer.concat(c).toString()); } catch (e) {} resolve({ status: res.statusCode, json }); });
+  });
+  req.on('error', () => resolve({ status: 'closed' }));
+  return { req, done };
+}
+
+test('saved photo is listed and served', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    assert.strictEqual(fs.statSync(photosDir(t)).mode & 0o777, 0o700);
+    const body = jpeg(5000);
+    const r = await upload(t, body);
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.json.saved, true);
+    assert.match(r.json.id, /^[0-9a-f]{16}$/);
+    const file = path.join(photosDir(t), r.json.id + '.jpg');
+    assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+    assert.deepStrictEqual(files(t), [r.json.id + '.jpg']);
+    const back = await get(t.port, T + '/api/photo/' + r.json.id);
+    assert.strictEqual(back.status, 200);
+    assert.strictEqual(back.headers['content-type'], 'image/jpeg');
+    assert.ok(back.body.equals(body));
+    assert.deepStrictEqual((await get(t.localPort, '/phone/photos')).json, { photos: [r.json.id] });
+    const local = await get(t.localPort, '/phone/photo/' + r.json.id);
+    assert.strictEqual(local.status, 200);
+    assert.strictEqual(local.headers['access-control-allow-origin'], '*');
+    assert.ok(local.body.equals(body));
+    const s = (await get(t.port, T + '/api/state')).json;
+    assert.deepStrictEqual(s.photos, [{ id: r.json.id, bytes: body.length }]);
+  } finally { t.close(); }
+});
+
+test('photos are listed newest first', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    const a = (await upload(t, jpeg())).json.id;
+    fs.utimesSync(path.join(photosDir(t), a + '.jpg'), new Date(1e12), new Date(1e12));
+    const b = (await upload(t, jpeg())).json.id;
+    assert.deepStrictEqual((await get(t.localPort, '/phone/photos')).json.photos, [b, a]);
+  } finally { t.close(); }
+});
+
+test('delete removes the file', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    const a = (await upload(t, jpeg())).json.id, b = (await upload(t, jpeg())).json.id;
+    const r = await postJson(t.port, T + '/api/photo/delete', { id: a });
+    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(r.json.photos.map(p => p.id), [b]);
+    assert.deepStrictEqual(files(t), [b + '.jpg']);
+    assert.strictEqual((await get(t.port, T + '/api/photo/' + a)).status, 404);
+  } finally { t.close(); }
+});
+
+test('non-JPEG body refused, nothing written', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(1000)]);
+    assert.strictEqual((await upload(t, png)).status, 400);
+    assert.strictEqual((await upload(t, jpeg(), 'image/png')).status, 400);
+    assert.strictEqual((await upload(t, jpeg(), 'application/octet-stream')).status, 400);
+    assert.strictEqual((await upload(t, Buffer.alloc(0))).status, 400);
+    assert.strictEqual((await upload(t, Buffer.from([0xff, 0xd8]))).status, 400);
+    assert.strictEqual((await request(t.port, 'GET', T + '/api/photo')).status, 404);
+    await wait(50);
+    assert.deepStrictEqual(files(t), []);
+    assert.strictEqual((await upload(t, jpeg(), 'image/jpeg; charset=binary')).status, 200, 'parameters after the type are fine');
+  } finally { t.close(); }
+});
+
+test('content-length over 8 MB refused before reading', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    const u = openUpload(t, { 'content-length': MB8 + 1 });
+    u.req.flushHeaders();   // headers only: the answer must come without any body
+    const r = await Promise.race([u.done, wait(3000).then(() => ({ status: 'timeout' }))]);
+    u.req.destroy();
+    assert.strictEqual(r.status, 413);
+    assert.deepStrictEqual(files(t), []);
+    assert.strictEqual((await upload(t, jpeg())).status, 200, 'the slot is free again');
+  } finally { t.close(); }
+});
+
+test('chunked body over 8 MB cut off, no file left', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    const u = openUpload(t, {});
+    u.req.write(jpeg(1024 * 1024));
+    const block = Buffer.alloc(1024 * 1024, 1);
+    for (let i = 0; i < 8; i++) u.req.write(block);
+    u.req.end();
+    const r = await u.done;
+    assert.ok(r.status === 413 || r.status === 'closed', String(r.status));
+    await wait(100);
+    assert.deepStrictEqual(files(t), []);
+    assert.strictEqual((await upload(t, jpeg())).status, 200, 'the slot is free again');
+  } finally { t.close(); }
+});
+
+test('exactly 8 MB is accepted', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try { assert.strictEqual((await upload(t, jpeg(MB8 - 4))).status, 200); } finally { t.close(); }
+});
+
+test('client disconnects mid-upload leaves no file and frees the slot', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    const u = openUpload(t, { 'content-length': 2000000 });
+    u.req.write(jpeg(500000));
+    await wait(100);
+    assert.strictEqual(files(t).filter(f => f.indexOf('.part-') === 0).length, 1, 'a part file while it comes in');
+    u.req.destroy();
+    await wait(200);
+    assert.deepStrictEqual(files(t), []);
+    assert.strictEqual((await upload(t, jpeg())).status, 200);
+  } finally { t.close(); }
+});
+
+test('second concurrent upload gets 409', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    const body = jpeg(100000);
+    const u = openUpload(t, { 'content-length': body.length });
+    u.req.write(body.slice(0, 50000));
+    await wait(100);
+    const second = await upload(t, jpeg());
+    assert.strictEqual(second.status, 409);
+    u.req.end(body.slice(50000));
+    assert.strictEqual((await u.done).status, 200);
+    assert.strictEqual(files(t).length, 1);
+  } finally { t.close(); }
+});
+
+test('51st photo refused', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    for (let i = 0; i < 49; i++) seed(t, 1000);
+    assert.strictEqual((await upload(t, jpeg())).status, 200, 'the 50th is fine');
+    const r = await upload(t, jpeg());
+    assert.strictEqual(r.status, 507);
+    assert.deepStrictEqual(r.json, { error: 'full', reason: 'count' });
+    assert.strictEqual(files(t).length, 50);
+  } finally { t.close(); }
+});
+
+test('over 300 MB refused', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    seed(t, 314572000);
+    const r = await upload(t, jpeg(1000));
+    assert.strictEqual(r.status, 507);
+    assert.deepStrictEqual(r.json, { error: 'full', reason: 'bytes' });
+    assert.strictEqual(files(t).length, 1);
+    assert.strictEqual((await upload(t, jpeg(500))).status, 200, '314,572,000 + 504 fits');
+  } finally { t.close(); }
+});
+
+test('under 1 GB free refused', async () => {
+  let free = 1073741824 + 500, err = null;
+  const t = await start({ token: 'testtkn2', phone: { freeBytes: (d, cb) => cb(err, free) } });
+  try {
+    let r = await upload(t, jpeg(1000));
+    assert.strictEqual(r.status, 507);
+    assert.deepStrictEqual(r.json, { error: 'full', reason: 'disk' });
+    err = new Error('df failed'); free = 1e12;
+    r = await upload(t, jpeg(1000));
+    assert.strictEqual(r.status, 507, 'no answer from df counts as no room');
+    assert.strictEqual(r.json.reason, 'disk');
+    err = null;
+    assert.strictEqual((await upload(t, jpeg(1000))).status, 200);
+    assert.strictEqual(files(t).length, 1);
+  } finally { t.close(); }
+});
+
+test('delete with unknown or malformed id is 404', async () => {
+  const t = await start({ token: 'testtkn2' });
+  try {
+    const id = (await upload(t, jpeg())).json.id;
+    const bad = ['0123456789abcdef', id.toUpperCase(), id.slice(1), id + '0', '', 5, null, [id], { id }, id + '.jpg', ' ' + id];
+    for (const b of bad) {
+      const r = await postJson(t.port, T + '/api/photo/delete', { id: b });
+      assert.strictEqual(r.status, 404, JSON.stringify(b));
+    }
+    assert.deepStrictEqual(files(t), [id + '.jpg']);
+  } finally { t.close(); }
+});
+
+test('path traversal in photo id is 404', async () => {
+  const t = await start({ token: 'testtkn2', keep: true });
+  try {
+    await upload(t, jpeg());
+    for (const id of ['../phone-token', '..%2fphone-token', '%2e%2e%2fphone-token', '..', '.', '../../etc/passwd']) {
+      assert.strictEqual((await postJson(t.port, T + '/api/photo/delete', { id })).status, 404, id);
+      const r = await get(t.port, T + '/api/photo/' + id);
+      assert.strictEqual(r.status, 404, id);
+      assert.strictEqual(r.text, '', id);
+      assert.strictEqual((await get(t.localPort, '/phone/photo/' + id)).status, 404, id);
+    }
+    assert.ok(fs.existsSync(path.join(t.dir, 'phone-token')));
+    assert.strictEqual(files(t).length, 1);
+  } finally { t.close(); fs.rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('stale part files are removed at start-up', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phone-svc-'));
+  fs.mkdirSync(path.join(dir, 'phone-photos'), { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'phone-photos', '.part-0123456789abcdef'), 'half');
+  fs.writeFileSync(path.join(dir, 'phone-photos', '0123456789abcdef.jpg'), jpeg());
+  const t = await start({ dir, token: 'testtkn2' });
+  try {
+    assert.deepStrictEqual(files(t), ['0123456789abcdef.jpg']);
+    assert.strictEqual(fs.statSync(photosDir(t)).mode & 0o777, 0o700, 'an existing folder is closed up too');
+  } finally { t.close(); }
+});
+
+test('parseDf reads the free space from df -k', () => {
+  const plain = 'Filesystem           1K-blocks      Used Available Use% Mounted on\n/dev/mmcblk0p30        4096000   2252800   1843200  55% /media/developer\n';
+  assert.strictEqual(parseDf(plain), 1843200 * 1024);
+  // busybox puts a long device name on its own line
+  const wrapped = 'Filesystem           1K-blocks      Used Available Use% Mounted on\n/dev/mapper/cryptofs-very-long-name\n                       4096000   2252800   1843200  55% /media/developer\n';
+  assert.strictEqual(parseDf(wrapped), 1843200 * 1024);
+  assert.ok(isNaN(parseDf('')));
+  assert.ok(isNaN(parseDf('garbage')));
+});
