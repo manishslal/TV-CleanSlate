@@ -584,7 +584,9 @@ function next() {
   /* Efficient keeps still pictures and stops moving wallpaper */
   if (collection()) return nextPic();
   if (S.effects === 'lite' && S.source !== 'plexp' && S.source !== 'phone') { if (STILLS.length) nextPhoto(); return; }
-  if ((S.source === 'plexp' && plexPhotos.length) || (S.source === 'phone' && phonePhotos.length)) return nextPhoto();
+  if (S.source === 'plexp' && plexPhotos.length) return nextPhoto();
+  /* My Photos with none sent yet shows the built-in stills */
+  if (S.source === 'phone' && (phonePhotos.length || STILLS.length)) return nextPhoto();
   if (!queue.length) queue = shuffle(pool().slice());
   var v = $('v' + (1 - active)), old = $('v' + active), item = queue.pop();
   v.onplaying = function () {
@@ -1556,7 +1558,8 @@ document.addEventListener('webOSRelaunch', function () { tellSaver(); dropHeld()
 
 /* ---- start ---- */
 tellSaver();
-if (PHONE) { phonePull(); phonePoll(); }
+/* the phone's photos are only listed by the helper, so My Photos starts again once they are in */
+if (PHONE) { phonePull(S.source === 'phone' ? restartWall : null); phonePoll(); }
 $('glow').style.transform = 'scale(' + window.innerWidth / 96 + ')';
 $('f0').style.transform = $('f1').style.transform = $('g0').style.transform = $('g1').style.transform = 'scale(' + window.innerWidth / 192 + ')';
 theme();
