@@ -572,7 +572,7 @@
       "webos": "done",
       "tizen": "partial",
       "lite": "frozen",
-      "note": "Web (TVC-17) switches to dark ink where dark ink keeps 4.5:1 on the lit glass (a corner about 98/255 or brighter), earlier than Android's 150. Tizen is partial until seen on a Samsung."
+      "note": "Web (TVC-17) switches to dark ink where dark ink keeps 4.5:1 on the lit glass, counting the Home's own top shade and tint over the corner (a corner about 140/255 or brighter with no tint, about 200 with the dim tint). Below that it keeps white ink with up to a 37% shade. Tizen is partial until seen on a Samsung."
     },
     {
       "id": "picture-collections",

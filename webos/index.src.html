@@ -570,7 +570,20 @@ function inkLum(r, g, b) { return .2126 * shadeLum(r) + .7152 * shadeLum(g) + .0
 function shadeLimit(l, target) { return shadeInv((l + .05) / target - .05); }
 /* the clock's cream ink (--ink), aimed a little over 4.5:1 since the picture is read at 64x36; the pill's white ink and its dark ink when focused over a pale corner */
 var CLOCK_INK = inkLum(239, 231, 210), CLOCK_CAP = .6, CLOCK_LIMIT = shadeLimit(CLOCK_INK, 4.6);
-var DARK_INK = inkLum(29, 29, 31), PILL_GLASS = .22, PILL_CAP = .4, PILL_TARGET = 4.5;
+/* the focused pill's glass (#pill.f) runs white .3 to .14 top to bottom, so behind its text, the middle half, .26 to .18 */
+var DARK_INK = inkLum(29, 29, 31), GLASS_TOP = .26, GLASS_BOTTOM = .18, PILL_CAP = .4, PILL_TARGET = 4.5;
+/* the Home's own layers over the picture, mirrored from their CSS (the tests hold the two together):
+   #shade's corner glow per clock spot [width %, height %, x %, y %, alpha, fade-out %], under its top-to-bottom band; #tint [alpha, luma] */
+var TOP_SHADE = { left: [62, 58, 0, 0, .62, 72], right: [62, 58, 100, 0, .62, 72], middle: [58, 52, 50, 18, .56, 72],
+  hugeleft: [76, 70, 0, 0, .66, 74], hugeright: [76, 70, 100, 0, .66, 74], hugemiddle: [68, 62, 50, 24, .6, 74] };
+var TINTS = { dim: [.3, 0], lightdim: [.12, 0], warm: [.14, .2126 * 255 + .7152 * 159 + .0722 * 10], cool: [.14, .2126 * 10 + .7152 * 132 + .0722 * 255] };
+/* #shade's black at (fx, fy), as fractions of the screen */
+function topShadeAt(key, fx, fy) {
+  var r = TOP_SHADE[key], dx = (fx - r[2] / 100) / (r[0] / 100), dy = (fy - r[3] / 100) / (r[1] / 100);
+  var glow = Math.max(0, r[4] * (1 - Math.sqrt(dx * dx + dy * dy) / (r[5] / 100)));
+  var band = fy < .4 ? .3 - .26 * fy / .4 : .04 + .3 * (fy - .4) / .6;
+  return 1 - (1 - glow) * (1 - band);
+}
 /* RGBA pixels to Rec. 709 luma, as Android reads them */
 function shadeLuma(px) {
   var L = [];
@@ -592,14 +605,24 @@ function shadeNeed(L, x0, x1, y0, y1, limit, cap) {
 }
 /* The pill over a corner this bright (0-255): a soft shade where white text would wash out, as Android's (up to 40%), and dark ink on
    the focused glass where that keeps 4.5:1; between the two, a faint shade that keeps white at 4.5:1 (about 80 to 98) */
-function pillLook(L) {
-  var g = PILL_GLASS, white = (shadeLimit(1, PILL_TARGET) - 255 * g) / (1 - g);
-  var darkBg = shadeInv(PILL_TARGET * (DARK_INK + .05) - .05), dark = (darkBg - 255 * g) / (1 - g);
-  if (L <= white) return { a: 0, dark: false };
-  var a = Math.min(PILL_CAP, Math.max(0, 1 - shadeLimit(1, PILL_TARGET) / L));
-  if (a < .03) a = 0;
-  if (L * (1 - a) >= dark) return { a: a, dark: true };
-  return { a: Math.min(PILL_CAP, 1 - white / L), dark: false };
+/* the pill's shade (0-cap) and whether its focused ink goes dark, for a corner of luma L (0-255). under, when given, is what the
+   Home lays over the picture there: #shade's least and most black behind the pill's text (lo, hi) and #tint's alpha and luma (ta, tl) */
+function pillLook(L, under) {
+  var u = under || { lo: 0, hi: 0, ta: 0, tl: 0 };
+  /* the corner as white ink sees it at worst (least shade) and as dark ink sees it at worst (most shade) */
+  var Lw = L * (1 - u.lo) * (1 - u.ta) + u.ta * u.tl, Ld = L * (1 - u.hi) * (1 - u.ta) + u.ta * u.tl;
+  var limit = shadeLimit(1, PILL_TARGET), white = (limit - 255 * GLASS_TOP) / (1 - GLASS_TOP);
+  var dark = (shadeInv(PILL_TARGET * (DARK_INK + .05) - .05) - 255 * GLASS_BOTTOM) / (1 - GLASS_BOTTOM);
+  if (Lw <= white) return { a: 0, dark: false };
+  /* a shade, once needed, aims a little over the target, as the clock's does, since the corner is read at 64x36 */
+  var aim = (shadeLimit(1, PILL_TARGET + .1) - 255 * GLASS_TOP) / (1 - GLASS_TOP);
+  /* pale enough for dark ink: Android's soft shade, held to what keeps the dark ink at the target */
+  if (Ld >= dark) {
+    var a = Math.max(0, Math.min(PILL_CAP, 1 - limit / Lw, 1 - dark / Ld));
+    return { a: a < .03 ? 0 : a, dark: true };
+  }
+  /* in between: white ink, with as much shade as white needs */
+  return { a: Math.min(PILL_CAP, 1 - aim / Lw), dark: false };
 }
 /* shade: end */
 var shadeGrid = null, reshadeTimer = 0;
@@ -634,9 +657,22 @@ function placeShades() {
   if (p.width && shadeGrid) {
     var pg = gridOf(p), sum = 0, n = 0;
     for (var y = Math.max(0, pg[2]); y < Math.min(36, pg[3]); y++) for (var x = Math.max(0, pg[0]); x < Math.min(64, pg[1]); x++) { sum += shadeGrid[y * 64 + x]; n++; }
-    if (n) look = pillLook(sum / n);
+    if (n) {
+      /* the Home's top shade behind the text (the middle half of the pill's height, inside its rounded ends) and its tint */
+      var c = document.body.classList, key = (c.contains('huge') ? 'huge' : '') + (c.contains('middle') ? 'middle' : c.contains('right') ? 'right' : 'left');
+      var tint = TINTS[c.contains('tintdim') ? (c.contains('light') ? 'lightdim' : 'dim') : c.contains('tintwarm') ? 'warm' : c.contains('tintcool') ? 'cool' : ''] || [0, 0];
+      var W = window.innerWidth, H = window.innerHeight, lo = 1, hi = 0;
+      [p.left + p.height / 2, p.left + p.width / 2, p.right - p.height / 2].forEach(function (x) {
+        [p.top + p.height / 4, p.top + p.height / 2, p.bottom - p.height / 4].forEach(function (y) {
+          var k = topShadeAt(key, x / W, y / H); lo = Math.min(lo, k); hi = Math.max(hi, k);
+        });
+      });
+      look = pillLook(sum / n, { lo: lo, hi: hi, ta: tint[0], tl: tint[1] });
+    }
     var u2 = window.innerWidth / 1920, w = p.width + 240 * u2, h = p.height + 180 * u2, ps = $('pshade').style;
     ps.left = p.left + p.width / 2 - w / 2 + 'px'; ps.top = p.top + p.height / 2 - h / 2 + 'px'; ps.width = w + 'px'; ps.height = h + 'px';
+    /* solid under the whole pill, so its text gets all of the shade, then fading out */
+    pi.style.backgroundImage = 'radial-gradient(closest-side, #000, #000 ' + Math.ceil(Math.sqrt(p.width * p.width / (w * w) + p.height * p.height / (h * h)) * 100) + '%, rgba(0,0,0,0))';
   }
   pi.style.opacity = look.a.toFixed(3);
   document.body.classList.toggle('palepill', look.dark);
